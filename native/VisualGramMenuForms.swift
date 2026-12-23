@@ -490,7 +490,7 @@ final class DuckGramGiftComposer: ViewController, UIPickerViewDataSource, UIPick
     }
 
     override func containerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
-        super.containerLayoutUpdated(layout: layout, transition: transition)
+        super.containerLayoutUpdated(layout, transition: transition)
         let top = self.navigationLayout(layout: layout).navigationFrame.maxY
         let width = max(0, layout.size.width - layout.safeInsets.left - layout.safeInsets.right - 32)
         let bottom = max(layout.inputHeight ?? 0, layout.intrinsicInsets.bottom)
