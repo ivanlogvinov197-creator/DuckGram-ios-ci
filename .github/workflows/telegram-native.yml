@@ -147,7 +147,7 @@ jobs:
             --cacheDir "$RUNNER_TEMP/telegram-bazel-cache" \
             build --continueOnError --configurationPath "$RUNNER_TEMP/native-configuration.json" \
             --codesigningInformationPath "$RUNNER_TEMP/native-signing" \
-            --buildNumber "$((1135 + GITHUB_RUN_NUMBER))" --configuration release_arm64 \
+            --buildNumber "$((1136 + GITHUB_RUN_NUMBER))" --configuration release_arm64 \
             --outputBuildArtifactsPath "$RUNNER_TEMP/native-artifacts"
 
       - name: Validate IPA signature

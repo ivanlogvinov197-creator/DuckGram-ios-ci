@@ -57,6 +57,7 @@ public typealias VisualGramGiftCollection = Int
 STORE = r'''
 public final class VisualGramLocalAppearance {
     private let lock = NSLock()
+    private var revisionValue: Int32 = 0
     private let defaults = UserDefaults(suiteName: UUID().uuidString)!
     private var vaultKey: Data? = Data(repeating: 7, count: 32)
     private var cloudProfiles: [String: VisualGramAppearance] = [:]

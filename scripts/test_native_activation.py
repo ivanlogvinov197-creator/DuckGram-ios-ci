@@ -108,8 +108,7 @@ def store_source():
         change(&values)
         return true
     }'''
-    source = source.replace(stub, '''    private var revisionValue: Int32 = 0
-    private let revision = ActivationTestPromise()
+    source = source.replace(stub, '''    private let revision = ActivationTestPromise()
     static func recordGiftOperations(previous: [String: VisualGramAppearance], values: inout [String: VisualGramAppearance]) {}
 ''' + update + snapshot + purchase_safety)
     source += r'''
