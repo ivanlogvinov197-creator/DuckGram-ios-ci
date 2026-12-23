@@ -88,8 +88,8 @@ jobs:
       - name: Prepare upstream development signing on the temporary runner
         working-directory: telegram-native
         run: |
-          cp -R build-system/fake-codesigning "$RUNNER_TEMP/native-signing"
           python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          python3 "$GITHUB_WORKSPACE/scripts/ci_test_profiles.py"
 
       - name: Prepare official sources for offline configuration
         env:
@@ -187,6 +187,7 @@ jobs:
         if: always()
         run: |
           security delete-keychain temp.keychain 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/native-signing/profiles/"*.mobileprovision
           rm -f "$RUNNER_TEMP/native-configuration.json"
 
   sync:
@@ -218,8 +219,8 @@ jobs:
       - name: Prepare upstream development signing on the temporary runner
         working-directory: telegram-native
         run: |
-          cp -R build-system/fake-codesigning "$RUNNER_TEMP/native-signing"
           python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          python3 "$GITHUB_WORKSPACE/scripts/ci_test_profiles.py"
 
       - name: Prepare official sources for offline configuration
         env:
@@ -277,4 +278,5 @@ jobs:
         if: always()
         run: |
           security delete-keychain temp.keychain 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/native-signing/profiles/"*.mobileprovision
           rm -f "$RUNNER_TEMP/native-configuration.json"
