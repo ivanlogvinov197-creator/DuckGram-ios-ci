@@ -159,8 +159,8 @@ def apply_wallet_dashboard(ui):
     replace(screen, "                opensCollectibles: opensCollectibles\n", "                opensCollectibles: opensCollectibles,\n                visualGram: visualGram\n")
     replace(screen, "        if self.walletScreenUpdatesDisposable == nil {", "        if !self.visualGram && self.walletScreenUpdatesDisposable == nil {")
     replace(screen, "        componentView.refreshTwoStepAuth()\n        componentView.reloadPreviousWallets()", "        if !self.visualGram {\n            componentView.refreshTwoStepAuth()\n            componentView.reloadPreviousWallets()\n        }")
-    replace(screen, "                self.walletState = nil\n", "                self.walletState = component.visualGram ? initialVisualGramWalletState(context: component.context) : nil\n")
-    replace(screen, "                self.walletStateDisposable = (subscribedContext.state", """                let walletState = component.visualGram ? visualGramWalletState(context: component.context) : subscribedContext.state
+    replace(screen, "                self.walletState = nil\n", "                self.walletState = component.visualGram ? initialVisualGramWalletState(context: component.context, wallet: component.walletContext) : nil\n")
+    replace(screen, "                self.walletStateDisposable = (subscribedContext.state", """                let walletState = component.visualGram ? visualGramWalletState(context: component.context, wallet: subscribedContext) : subscribedContext.state
                 self.walletStateDisposable = (walletState""")
     replace(screen, "                    if previousPhase != walletState.phase || previousWalletAddress != walletState.walletAddress {", "                    if !component.visualGram && (previousPhase != walletState.phase || previousWalletAddress != walletState.walletAddress) {")
     replace(screen, "            if self.twoStepAuthData !== component.context.twoStepAuthData {", "            if !component.visualGram && self.twoStepAuthData !== component.context.twoStepAuthData {")
@@ -185,7 +185,7 @@ def apply_wallet_dashboard(ui):
     replace(screen, "                    isEnabled: walletAddress != nil &&", "                    isEnabled: (component.visualGram || walletAddress != nil) &&")
     replace(screen, "            let menuItems = component.walletContext.tonConnectState", """            let menuItems: Signal<ContextController.Items, NoError>
             if component.visualGram {
-                menuItems = .single(ContextController.Items(content: .list(Array(items.suffix(1)))))
+                menuItems = .single(ContextController.Items(content: .list(Array(items.prefix(1) + items.suffix(1)))))
             } else {
             menuItems = component.walletContext.tonConnectState""")
     replace(screen, "            let contextController = makeContextController(\n                presentationData: presentationData,\n                source: .reference(WalletContextReferenceContentSource", "            }\n            let contextController = makeContextController(\n                presentationData: presentationData,\n                source: .reference(WalletContextReferenceContentSource")
@@ -193,7 +193,9 @@ def apply_wallet_dashboard(ui):
     replace(screen, """            self.giftStickers.update(context: component.context, wallet: component.walletContext,
                 state: self.walletState, card: self.card.view as? WalletCardComponent.View, visible: environment.isVisible)""", """            self.giftStickers.update(context: component.context, wallet: component.walletContext,
                 state: self.walletState, card: self.card.view as? WalletCardComponent.View, visible: environment.isVisible,
-                readOnly: component.visualGram)""")
+                visualGram: component.visualGram, localSaveFailed: { [weak self] in
+                    self?.presentCardSaveError(.unavailable)
+                })""")
     picker = wallet / "WalletPeerSelectionScreen/Sources/WalletPeerSelectionScreen.swift"
     replace(picker, "    let mode: WalletPeerSelectionScreenMode\n", "    let mode: WalletPeerSelectionScreenMode\n    let visualGram: Bool\n")
     replace(picker, "        mode: WalletPeerSelectionScreenMode,\n        dismissSourceScreen:", "        mode: WalletPeerSelectionScreenMode,\n        visualGram: Bool,\n        dismissSourceScreen:")
@@ -206,9 +208,7 @@ def apply_wallet_dashboard(ui):
     replace(picker, "                    walletContext: component.walletContext,\n                    resolvedAddress:", "                    walletContext: component.walletContext,\n                    visualGram: component.visualGram,\n                    resolvedAddress:")
 
 
-    stickers = wallet / "WalletScreen/Sources/WalletGiftStickerCoordinator.swift"
-    replace(stickers, "card: WalletCardComponent.View?, visible: Bool) {", "card: WalletCardComponent.View?, visible: Bool, readOnly: Bool = false) {")
-    replace(stickers, "        self.canEdit = isWallet\n", "        self.canEdit = isWallet && !readOnly\n")
+    apply_wallet_collectibles(ui)
 
     transaction = wallet / "WalletTransactionScreen/Sources/WalletTransactionScreen.swift"
     replace(transaction, "        fromChat: Bool,\n        decryptCommentOnOpen: Bool = false,", "        fromChat: Bool,\n        visualGram: Bool = false,\n        visualTransactions: [WalletContext.Transaction]? = nil,\n        decryptCommentOnOpen: Bool = false,")
@@ -355,3 +355,111 @@ def apply_wallet_dashboard(ui):
                 } else if transaction.id.hasPrefix("duckgram:purchase:") || transaction.id.hasPrefix("duckgram:sale:") {
                     peerTitle = "Подарок"
                 } else if transaction.stakingAction != nil, let walletAddress = component.walletAddress {""")
+
+
+def apply_wallet_collectibles(ui):
+    wallet = ui / "Components/Wallet"
+    stickers = wallet / "WalletScreen/Sources/WalletGiftStickerCoordinator.swift"
+    sheet = wallet / "WalletCollectibleScreen/Sources/WalletCollectibleScreen.swift"
+    account = ui.parent / "AccountContext/Sources/AccountContext.swift"
+
+    # Give the stock NFT pager the same snapshot as the grid, never live wallet assets.
+    replace(account, "public protocol WalletCollectibleStickerHost: AnyObject {", """public protocol VisualGramCollectibleSource: AnyObject {
+    var visualGramCollectibles: WalletContext.CollectiblesState? { get }
+}
+
+public protocol WalletCollectibleStickerHost: AnyObject {""")
+    replace(stickers, "import WalletContext\n", "import WalletContext\nimport TelegramCore\n")
+    replace(stickers, "extension WalletGiftStickerCoordinator: WalletCollectibleStickerHost {",
+            "extension WalletGiftStickerCoordinator: WalletCollectibleStickerHost, VisualGramCollectibleSource {")
+    replace(stickers, "    private weak var wallet: WalletContext?\n", """    private weak var wallet: WalletContext?
+    private(set) var visualGramCollectibles: WalletContext.CollectiblesState?
+    private var localSaveFailed: (() -> Void)?
+    private var localSavedStickers: [WalletContext.CardSticker] = []
+""")
+    replace(stickers, "card: WalletCardComponent.View?, visible: Bool) {", """card: WalletCardComponent.View?, visible: Bool, visualGram: Bool, localSaveFailed: @escaping () -> Void) {
+        self.visualGramCollectibles = visualGram ? (state?.collectibles ?? .empty) : nil
+        self.localSaveFailed = visualGram ? localSaveFailed : nil
+        self.localSavedStickers = visualGram ? (state?.cardStickers ?? []) : []""")
+    replace(stickers, "        self.pendingCommit = self.placements\n        self.wallet?.updateCardStickers(self.placements, walletAddress: address)", """        if self.visualGramCollectibles != nil {
+            // Native editing uses fractional positions and radians. The profile
+            // already stores percentages and degrees, including on older builds.
+            guard let context = self.context,
+                  address == VisualGramLocalAppearance.displayedGramAddress(peerId: context.account.peerId, appearance: VisualGramLocalAppearance.shared.appearance(accountId: context.account.peerId)) else { return }
+            let layout = self.placements.map { sticker in
+                (address: sticker.gift.address, placement: VisualGramGift.CardPlacement(
+                    x: sticker.x * 100, y: sticker.y * 100, scale: sticker.scale, angle: sticker.angle * 180 / .pi
+                ), background: sticker.style != nil)
+            }
+            self.pendingCommit = nil
+            if VisualGramLocalAppearance.shared.saveGramCard(accountId: context.account.peerId, stickers: layout) {
+                self.localSavedStickers = self.placements
+            } else {
+                self.placements = self.localSavedStickers
+                self.sync()
+                self.localSaveFailed?()
+            }
+            return
+        }
+        guard !self.placements.contains(where: { $0.gift.address.hasPrefix("visualgram:") }),
+              VisualGramLocalAppearance.visualWalletPeer(address: address) == nil else { return }
+        self.pendingCommit = self.placements
+        self.wallet?.updateCardStickers(self.placements, walletAddress: address)""")
+    replace(stickers, "    fileprivate func styleAvailability(_ gift: WalletContext.Collectible) -> StyleAvailability {", """    fileprivate func styleAvailability(_ gift: WalletContext.Collectible) -> StyleAvailability {
+        if self.visualGramCollectibles != nil {
+            guard gift.address.hasPrefix("visualgram:"), let unique = gift.nft?.gift else { return .unavailable }
+            for case .backdrop in unique.attributes { return .allowed }
+            return .unavailable
+        }""")
+    # The native pattern is rendered asynchronously. Do not hide the color action
+    # while the image for a local gift is still decoding.
+    replace(stickers, "&& self.media[pending.gift.address]?.patternImage != nil,",
+            "&& (self.visualGramCollectibles != nil || self.media[pending.gift.address]?.patternImage != nil),")
+    replace(stickers, "&& media?.patternImage != nil,",
+            "&& (self.visualGramCollectibles != nil || media?.patternImage != nil),")
+
+    replace(sheet, '            let ownerAddress = component.context.walletContext?.stateValue.walletAddress ?? ""', """            let ownerAddress: String
+            if component.collectible.address.hasPrefix("visualgram:") {
+                let owner = component.collectible.nft?.ownerAddress ?? ""
+                ownerAddress = owner.isEmpty ? VisualGramLocalAppearance.displayedGramAddress(peerId: component.context.account.peerId, appearance: VisualGramLocalAppearance.shared.appearance(accountId: component.context.account.peerId)) : owner
+            } else {
+                ownerAddress = component.context.walletContext?.stateValue.walletAddress ?? ""
+            }""")
+    replace(sheet, '                let endIndex = ownerAddress.index(ownerIndex, offsetBy: 4, limitedBy: ownerAddress.endIndex) ?? ownerAddress.endIndex',
+            '                let endIndex = ownerAddress.hasSuffix(".ton") ? ownerAddress.endIndex : (ownerAddress.index(ownerIndex, offsetBy: 4, limitedBy: ownerAddress.endIndex) ?? ownerAddress.endIndex)')
+    replace(sheet, "        let initialState = walletContext.stateValue.collectibles", """        let initialState: WalletContext.CollectiblesState
+        if collectible.address.hasPrefix("visualgram:") {
+            initialState = (stickerHost as? VisualGramCollectibleSource)?.visualGramCollectibles ?? .empty
+        } else {
+            initialState = walletContext.stateValue.collectibles
+        }""")
+    replace(sheet, "        self.stateDisposable.set((walletContext.state\n", """        guard !collectible.address.hasPrefix("visualgram:") else { return }
+        self.stateDisposable.set((walletContext.state
+""")
+    replace(sheet, "        if self.screenUpdatesDisposable == nil {",
+            '        if !self.currentAddress.hasPrefix("visualgram:"), self.screenUpdatesDisposable == nil {')
+    replace(sheet, "            self.uniqueGift = nil\n", """            let localGift = component.collectible.address.hasPrefix("visualgram:")
+            self.uniqueGift = localGift ? component.collectible.nft?.gift : nil
+""")
+    replace(sheet, "                let remoteGift = component.context.engine.payments.getUniqueStarGift(slug: slug)",
+            "                guard !localGift else { return }\n                let remoteGift = component.context.engine.payments.getUniqueStarGift(slug: slug)")
+    replace(sheet, "        private func openMenu(sourceView: UIView) {", """        private func openMenu(sourceView: UIView) {
+            if self.component?.collectible.address.hasPrefix("visualgram:") == true {
+                self.openCardMenu(sourceView: sourceView)
+                return
+            }""")
+    replace(sheet, "                for view in [self.giftSellButton, self.giftAddToCardButton] where", """                if component.collectible.address.hasPrefix("visualgram:") {
+                    headerButtons.removeAll { $0.0 !== self.giftAddToCardButton }
+                }
+                for view in [self.giftTransferButton, self.giftSellButton, self.giftAddToCardButton] where""")
+    replace(sheet, "                let headerButtonCount = CGFloat(headerButtons.count)",
+            "                let headerButtonCount = CGFloat(max(1, headerButtons.count))")
+    replace(sheet, "            if component.collectible.kind == .gift {\n                let uniqueGift = self.uniqueGift\n                let displayed =",
+            '            if component.collectible.kind == .gift && !component.collectible.address.hasPrefix("visualgram:") {\n                let uniqueGift = self.uniqueGift\n                let displayed =')
+    replace(sheet, "                if let valueAmount = uniqueGift.valueAmount, let valueCurrency = uniqueGift.valueCurrency {",
+            '                if !component.collectible.address.hasPrefix("visualgram:"), let valueAmount = uniqueGift.valueAmount, let valueCurrency = uniqueGift.valueCurrency {')
+    for method in ["sellGift()", "openTransfer()", "unlistGift()", "updateDisplayedOnProfile(gift: StarGift.UniqueGift, displayed: Bool)"]:
+        marker = "        private func " + method + " {\n"
+        replace(sheet, marker, marker + '            guard self.component?.collectible.address.hasPrefix("visualgram:") == false else { return }\n')
+    replace(sheet, "    private func openTransfer(_ collectible: WalletContext.Collectible) {\n",
+            '    private func openTransfer(_ collectible: WalletContext.Collectible) {\n        guard !collectible.address.hasPrefix("visualgram:") else { return }\n')

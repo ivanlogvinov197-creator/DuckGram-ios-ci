@@ -7,6 +7,7 @@ def apply_followup(root, project):
     ui = root / 'submodules/TelegramUI/Components'
     peer = ui / 'PeerInfo/PeerInfoScreen/Sources'
     shutil.copyfile(project / 'native/VisualGramMenuForms.swift', peer / 'VisualGramMenuForms.swift')
+    shutil.copyfile(project / 'native/VisualGramGiftBrowser.swift', peer / 'VisualGramGiftBrowser.swift')
     view = ui / 'Gifts/GiftViewScreen/Sources/GiftViewScreen.swift'
     text = view.read_text(encoding='utf-8')
     start = text.index('        func craftGift() {')
@@ -75,7 +76,7 @@ func visualGramBuyLocalGift(context: AccountContext, recipientPeerId: EnginePeer
     }
     buyStarGiftImpl(context: context, recipientPeerId: recipientPeerId, uniqueGift: quotedGift, showAttributes: true, starsTopUpOptions: .single([]), buyGift: { _, recipient, price, hideName, text, entities in
         guard let price else { return .fail(.generic) }
-        let now = Int32(clamping: Int64(Date().timeIntervalSince1970))
+        let now = context.account.network.getApproximateRemoteTimestamp()
         let result: VisualGramGiftPurchaseResult
         if price.currency == .ton {
             result = store.buyLocalGiftWithGrams(accountId: context.account.peerId, recipientPeerId: recipient, gift: gift, price: price.amount.value, requireListing: requireListing, now: now, starsPerGram: rate, text: text ?? "", nameHidden: hideName, entities: entities)

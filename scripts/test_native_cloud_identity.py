@@ -14,12 +14,14 @@ def source(upstream):
     cloud=(ROOT/'native/VisualGramCloudSync.swift').read_text(encoding='utf-8')
     merge=cloud[cloud.index('enum VisualGramCloudMerge {'):cloud.index('public final class VisualGramCloudSync {')]
     markers=[('export','        VisualGramCloudSync.shared.configure(export: { [weak self] account in\n','        }, install:', '(Int64) -> Data?'),
-             ('install','        }, install: { [weak self] account, remote, expected in\n','        }, publish:', '(Int64, Data, Data) -> Bool'),
+             ('install','        }, install: { [weak self] account, remote, expected, ticket in\n','        }, publish:', '(Int64, Data, Data, Progress) -> Bool'),
              ('receive','        }, receive: { [weak self] account, deliveries in\n','        }, installPublic:', '(Int64, [[String: Any]]) -> [String]?'),
-             ('installPublic','        }, installPublic: { [weak self] account, profiles in\n','        }, sent:', '(Int64, [String: Any]) -> Void'),
+             ('installPublic','        }, installPublic: { [weak self] account, profiles in\n','        }, giftPending:', '(Int64, [String: Any]) -> Void'),
+             ('giftPending','        }, giftPending: { [weak self] account, recipient, id in\n','        }, sent:', '(Int64, Int64, String) -> Bool?'),
              ('sent','        }, sent: { [weak self] account, id in\n','        })', '(Int64, String) -> Void')]
-    callbacks=[]
-    params={'export':'account','install':'account, remote, expected','receive':'account, deliveries','installPublic':'account, profiles','sent':'account, id'}
+    management=(ROOT/'native/VisualGramGiftManagement.swift').read_text(encoding='utf-8')
+    callbacks=[management[management.index('    static func readPublicGiftOrder('):management.index('    private static func pinKey(')]]
+    params={'export':'account','install':'account, remote, expected, ticket','receive':'account, deliveries','installPublic':'account, profiles','giftPending':'account, recipient, id','sent':'account, id'}
     for name,start,end,kind in markers:
         a=native.index(start)+len(start);b=native.index(end,a)
         callbacks.append('    lazy var '+name+': '+kind+' = { [weak self] '+params[name]+' in\n'+native[a:b]+'    }\n')
@@ -52,6 +54,8 @@ public struct VisualGramAppearance: Codable, Equatable {
     var demoMessageStars: Int64?
     var hideProfileGramCard: Bool?
     var gifts: [VisualGramGift] = []
+    var giftOrder: [String]?
+    var giftPinOrder: [String]?
     var cloudGiftOutbox: [VisualGramGift]?
     var cloudDeliveryIds: [String]?
     var giftOperationHistory: [VisualGramGift]?
@@ -133,6 +137,12 @@ let store=TestStore()
 var own=VisualGramAppearance();own.enabled=true;own.premium=true
 var outgoing=VisualGramGift();outgoing.direction = .sent;outgoing.counterpartyId=localB;outgoing.localIdentifier="54941C57-D6A3-4134-9865-18E63E8378DF"
 own.cloudGiftOutbox=[outgoing];store.values[String(localA)]=own
+assert(store.giftPending(rawA,rawB,outgoing.identifier) == true)
+assert(store.giftPending(rawB,rawA,outgoing.identifier) == false)
+assert(store.giftPending(rawA,rawA,outgoing.identifier) == false)
+store.lock.lock()
+assert(store.giftPending(rawA,rawB,outgoing.identifier) == nil)
+store.lock.unlock()
 var other=VisualGramAppearance();other.enabled=true;store.values[String(localB)]=other
 let snapshot=store.export(rawA)!
 let snapshotObject=try! JSONSerialization.jsonObject(with:snapshot) as! [String:Any]
@@ -143,8 +153,10 @@ assert(own.demoMessageStars == nil && own.hideProfileGramCard == nil)
 var updated=own;updated.premium=false
 updated.demoMessageStars=80;updated.hideProfileGramCard=true
 let remote=try! JSONEncoder().encode(["own":updated])
-store.allowWrite=false;assert(!store.install(rawA,remote,snapshot));assert(store.values[String(localA)]==own)
-store.allowWrite=true;assert(store.install(rawA,remote,snapshot));assert(store.values[String(localA)]==updated)
+let cancelled = Progress(totalUnitCount:1); cancelled.cancel()
+assert(!store.install(rawA,remote,snapshot,cancelled) && store.values[String(localA)]==own)
+store.allowWrite=false;assert(!store.install(rawA,remote,snapshot,Progress(totalUnitCount:1)));assert(store.values[String(localA)]==own)
+store.allowWrite=true;assert(store.install(rawA,remote,snapshot,Progress(totalUnitCount:1)));assert(store.values[String(localA)]==updated)
 assert(store.values[String(localB)]==other && store.values[String(rawA)]==nil)
 _ = store.appearance(accountId:user(rawA),targetPeerId:user(rawB))
 assert(VisualGramCloudSync.shared.observed.last!.0==rawA && VisualGramCloudSync.shared.observed.last!.1==rawB)
@@ -177,6 +189,7 @@ assert(received.first?.tonOwnerAddress == nil, "Previous TON owner leaked after 
 assert(received.count==1 && received[0].counterpartyId==localB && received[0].localIdentifier==event)
 assert(store.values[String(rawA)]==nil && store.values[String(localB)]==nil)
 store.sent(rawA,outgoing.identifier);assert(store.values[String(localA)]?.cloudGiftOutbox?.isEmpty==true)
+assert(store.giftPending(rawA,rawB,outgoing.identifier) == false)
 // A failed purge must remain suppressed even when the owner subsequently opts out.
 store.values[String(localB)]=other;store.allowWrite=false
 store.installPublic(rawA,[String(rawB):["enabled":true,"premium":true]])
@@ -192,6 +205,21 @@ store.installPublic(rawA,[String(rawB):["enabled":true,"premium":true]])
 assert(store.values[String(localB)]==other)
 assert(store.canEditProfile(accountId:user(rawA),targetPeerId:user(rawB)))
 // An older HTTP reply must not undo a newer live ownership change.
+// Retained device data is not an authenticated session. Only published
+// fields may be read while this account is logged out.
+VisualGramInactiveProfiles.update(rawB,active:false)
+store.installPublic(rawA,[String(rawB):["enabled":true,"premium":false]])
+assert(store.values[String(localB)]==other && other.enabled)
+assert(!store.canEditProfile(accountId:user(rawA),targetPeerId:user(rawB)))
+assert(store.appearance(accountId:user(rawA),targetPeerId:user(rawB)).enabled)
+store.installPublic(rawA,[String(rawB):NSNull()])
+assert(!store.appearance(accountId:user(rawA),targetPeerId:user(rawB)).enabled)
+assert(!store.canEditProfile(accountId:user(rawA),targetPeerId:user(rawB)))
+assert(!store.updateValues(recordOperations:false) { $0[String(localB)]?.enabled=false })
+assert(!store.updateValues(recordOperations:false) { $0[String(localB)]=nil })
+VisualGramInactiveProfiles.update(rawB,active:true)
+assert(store.appearance(accountId:user(rawB)) == other && store.canEditProfile(accountId:user(rawA),targetPeerId:user(rawB)))
+print("PASS signed-out account: local edits refused, public view only, private data preserved for relogin")
 VisualGramCloudSync.shared.localAccounts.remove(rawB)
 store.installPublic(rawA,[String(rawB):["_duckgram_version":20,"_duckgram_profile":["enabled":true,"premium":true]]])
 store.installPublic(rawA,[String(rawB):["_duckgram_version":10,"_duckgram_profile":NSNull()]])

@@ -8,6 +8,8 @@ def apply_shared(root):
     replace(title, '                            if let peer = peerView.peer {\n', '''                            if let original = peerView.peer {
                                 let peer = VisualGramLocalAppearance.shared.displayPeer(EnginePeer(original), accountId: self.context.account.peerId)?._asPeer() ?? original
 ''')
+    replace(title, "                                    if let verificationIconFileId = peer.verificationIconFileId {", """                                    let local = VisualGramLocalAppearance.shared.appearance(accountId: self.context.account.peerId, targetPeerId: peer.id)
+                                    if let verificationIconFileId = local.displayVerification(for: EnginePeer(original))?.iconFileId ?? original.verificationIconFileId {""")
     replace(title, '        self.button.view.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(self.longPressGesture(_:))))\n', '''        self.button.view.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(self.longPressGesture(_:))))
         self.visualGramAppearanceDisposable.set((VisualGramLocalAppearance.shared.changes |> deliverOnMainQueue).start(next: { [weak self] _ in
             guard let self else { return }

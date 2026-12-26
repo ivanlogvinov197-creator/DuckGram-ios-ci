@@ -41,6 +41,7 @@ final class VisualGramActivation {
     var failedPush=Set<Int64>()
     var failedGift=Set<Int64>()
     var wrongGiftReply=Set<String>()
+    var beforeGiftDispatch: (() -> Void)?
     var rejectedGift=Set<String>()
     var publicProfiles:[String:Any]=[:]
     var publicFailures:[Int64:Int]=[:]
@@ -54,8 +55,11 @@ final class VisualGramActivation {
     var watches:[Int64:[([String:Any],(Result<[String:Any],Error>)->Void)]] = [:]
     func cancelCloudWatches() { watches.removeAll() }
     func refresh(_ completion:@escaping(String?)->Void) { completion(nil) }
-    func cloudRequest(_ path:String,body:[String:Any],completion:@escaping(Result<[String:Any],Error>)->Void) {
+    func cloudRequest(_ path:String,body:[String:Any],canSend:@escaping ()->Bool = {true},completion:@escaping(Result<[String:Any],Error>)->Void) {
+        precondition(Thread.isMainThread)
         let short=String(path.split(separator:"/").last!)
+        if short == "gift", let change = beforeGiftDispatch { beforeGiftDispatch = nil; change() }
+        guard canSend() else { completion(.failure(NSError(domain:"session-ended",code:-1)));return }
         let id=Int64((body["account_token"] as? String ?? "").replacingOccurrences(of:"token-",with:"").trimmingCharacters(in:.whitespaces)) ?? Int64(body["init_data"] as? String ?? "") ?? 0
         requests.append(TestRequest(path:short,id:id,body:body))
         switch short {
@@ -117,6 +121,8 @@ let api=VisualGramActivation.shared
 // Treat the fixture's opaque token as a fixed width decimal identifier.
 // Route token parsing through trimmed whitespace without changing production code.
 let sync=VisualGramCloudSync.shared
+var removedOutgoing = Set<String>()
+var busyOutgoing = Set<String>()
 var snapshots:[Int64:Data]=[:]
 var installed:[Int64:Int]=[:]
 var failInstall=Set<Int64>()
@@ -126,6 +132,7 @@ var sent:[String] = []
 var publicResults:[[String:Any]]=[]
 var proofs:[Int64:Int]=[:]
 var holdProof=Set<Int64>()
+var logoutOnExport=Set<Int64>()
 var heldProofs:[Int64:(String?)->Void]=[:]
 func wait(_ label:String,_ predicate:()->Bool) {
     let deadline=Date().addingTimeInterval(3)
@@ -139,16 +146,36 @@ func register(_ id:Int64,proof:Int64?=nil) {
     })
 }
 func count(_ path:String,_ id:Int64)->Int { api.requests.filter{$0.path==path && $0.id==id}.count }
-sync.configure(export:{ snapshots[$0] ?? encode([String:Any]()) },install:{ id,data,expected in
+// Test dictionaries live on main. Production callbacks use the appearance store lock.
+func onTestMain<T>(_ work: () -> T) -> T {
+    if Thread.isMainThread { return work() }
+    return DispatchQueue.main.sync(execute: work)
+}
+sync.configure(export:{ id in
+    precondition(!Thread.isMainThread)
+    return onTestMain {
+        if logoutOnExport.remove(id) != nil { sync.unregister(accountId:id) }
+        return snapshots[id] ?? encode([String:Any]())
+    }
+},install:{ id,data,expected,ticket in
+    precondition(!Thread.isMainThread)
+    return onTestMain {
+    guard !ticket.isCancelled else {return false}
     guard !failInstall.contains(id),VisualGramCloudMerge.equal(object(snapshots[id] ?? encode([String:Any]())),object(expected)) else {return false}
     snapshots[id]=data;installed[id,default:0]+=1;return true
+    }
 },publish:{ id in ["enabled":true,"premium":id==10] },receive:{ id,deliveries in
+    return onTestMain {
     guard !failReceive.contains(id) else {return nil}
     let savedIds=deliveries.compactMap { $0["id"] as? String }.filter { $0 != "unsupported" }
     received[id,default:[]].append(contentsOf:savedIds)
     var profile=object(snapshots[id] ?? encode([String:Any]()))
     profile["received"]=received[id] ?? [];snapshots[id]=encode(profile);return savedIds
-},installPublic:{ _,profiles in publicResults.append(profiles) },sent:{ _,id in sent.append(id) })
+    }
+},installPublic:{ _,profiles in publicResults.append(profiles) },giftPending:{ _,_,id in
+    if busyOutgoing.remove(id) != nil { return nil }
+    return !removedOutgoing.contains(id)
+},sent:{ _,id in sent.append(id) })
 RunLoop.main.run(until:Date().addingTimeInterval(0.01))
 api.remote[10]=encode(["own":["premium":true,"stars":500]])
 api.revisions[10]=1
@@ -180,8 +207,15 @@ sync.enabled=true
 api.heldIds.insert(60);register(60)
 wait("hold logout pull") {api.held.contains{$0.0==60}}
 sync.unregister(accountId:60)
+assert(VisualGramInactiveProfiles.snapshot().contains("60"))
 for (_,done) in api.held {done()};api.held=[]
 assert(count("push",60)==0 && snapshots[60]==nil)
+// Logout after the response while the worker prepares the first export.
+logoutOnExport.insert(61); register(61)
+wait("worker observed a logout") { !logoutOnExport.contains(61) }
+register(62); wait("serial worker drained") { count("push",62)>0 }
+assert(count("push",61)==0 && installed[61]==nil && snapshots[61]==nil)
+sync.unregister(accountId:62)
 // Storage failure cannot acknowledge delivery or publish a snapshot.
 failInstall.insert(70);api.deliveries[70]=[["id":"a"]];register(70)
 wait("failed install attempted") {count("pull",70)>0}
@@ -241,6 +275,28 @@ sync.queueGift(accountId:140,recipient:141,id:giftId,gift:["kind":"fixture"])
 wait("queued gift sent") {sent.contains(giftId)}
 assert(count("gift",140)==1)
 assert((api.requests.first{$0.path=="gift" && $0.id==140}!.body["recipient"] as? Int64)==141)
+// Stale exports, a concurrent undo while preparing a proof, and delayed retries.
+do {
+    let stale = UUID().uuidString, duringProof = "sent:" + UUID().uuidString
+    let blocked = UUID().uuidString, retried = UUID().uuidString
+    removedOutgoing.insert(stale)
+    sync.queueGift(accountId:140,recipient:141,id:stale,gift:[:])
+    api.beforeGiftDispatch = { removedOutgoing.insert(duringProof) }
+    sync.queueGift(accountId:140,recipient:141,id:duringProof,gift:[:])
+    wait("cancel during request signing") { api.beforeGiftDispatch == nil }
+    assert(count("gift",140) == 1)
+    busyOutgoing.insert(blocked)
+    sync.queueGift(accountId:140,recipient:141,id:blocked,gift:[:])
+    wait("busy outbox retries") { sent.contains(blocked) }
+    api.failedGift.insert(140)
+    sync.queueGift(accountId:140,recipient:141,id:retried,gift:[:])
+    wait("gift request before undo") { count("gift",140) == 3 }
+    api.failedGift.remove(140)
+    removedOutgoing.insert(retried)
+    RunLoop.main.run(until:Date().addingTimeInterval(1.3))
+    assert(count("gift",140) == 3 && !sent.contains(retried) && !sent.contains(duringProof))
+    print("PASS undo between export and send, proof cancellation, temporary write lock and retry cancellation")
+}
 let wrongId=UUID().uuidString, conflictId=UUID().uuidString, followingId=UUID().uuidString
 api.wrongGiftReply.insert(wrongId);api.rejectedGift.insert(conflictId)
 for pendingId in [conflictId,wrongId,followingId] {
@@ -348,6 +404,7 @@ register(220);wait("durable opt-out viewer ready") {count("push",220)>0}
 api.failedDisable.insert(220);sync.enabled=false
 assert(count("disable",220)==1)
 sync.unregister(accountId:220);register(220)
+assert(!VisualGramInactiveProfiles.snapshot().contains("220"))
 wait("stored device token retried opt-out") {count("disable",220)==2}
 assert(proofs[220]==1)
 api.failedDisable.remove(220);sync.synchronize(force:true)

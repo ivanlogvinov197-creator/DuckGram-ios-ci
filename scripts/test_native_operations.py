@@ -54,6 +54,60 @@ func cancel(_ store: VisualGramLocalAppearance,_ who: EnginePeer.Id,_ op: Visual
 let attrs: [StarGift.UniqueGift.Attribute]=[.model("Craft",99,1,true),.pattern(2),.backdrop(3)]
 let probabilities:[[Int32]]=[[90],[80,200],[70,190,460],[60,180,450,1000]]
 
+// Real Telegram originals are read-only input. No Account, Payments or Network
+// implementation exists in the fixture. Only the private store is writable.
+do {
+    typealias Original = ProfileGiftsContext.State.StarGift
+    typealias Item = VisualGramCollectionImport.Item
+    let store = VisualGramLocalAppearance()
+    let heart = StarGift.generic(StarGift.Gift(id: 9, title:"Heart", availability:nil, releasedBy:nil))
+    let first = Original(gift: heart, reference:.message(messageId:.init(peerId:c, namespace:0, id:42)), owner:a)
+    let second = Original(gift: heart, reference:.message(messageId:.init(peerId:c, namespace:0, id:43)), owner:a)
+    let unique = Original(gift:.unique(nft(101)), reference:.peer(peerId:a, id:8), owner:a, pinnedToTop:true)
+    let server = ProfileGiftsContext.State(gifts:[first,second,unique], filteredGifts:[first,second,unique], count:3)
+    func snapshot(_ entry: Original) -> Item {
+        var item = Item(gift:entry.gift,date:entry.date,sourceKey:"test")
+        item.ownedKey = VisualGramLocalAppearance.telegramGiftKey(entry, owner:a)
+        return item
+    }
+    func apply(_ items: [Item], _ action: VisualGramLocalAppearance.TelegramGiftAction) -> Bool {
+        store.applyTelegramGifts(accountId:a,items:items,action:action,now:555)
+    }
+    func visible(_ viewer: EnginePeer.Id = a) -> ProfileGiftsContext.State {
+        store.profileState(server,accountId:viewer,peerId:a,collectionId:nil)
+    }
+    let one = snapshot(first), two = snapshot(second), nftItem = snapshot(unique)
+    assert(one.ownedKey != two.ownedKey)
+    let local = VisualGramGift(gift:heart,counterpartyId:nil,date:1,text:"")
+    assert(snapshot(local.profileGift(accountId:a,sender:nil)).ownedKey == nil)
+    assert(snapshot(Original(gift:heart,reference:nil,owner:a)).ownedKey == nil)
+    assert(!apply([one,one],.hide))
+    assert(!store.applyTelegramGifts(accountId:b,items:[one],action:.hide,now:123))
+    assert(!apply([Item(gift:heart,date:0,sourceKey:"fake")],.hide))
+    assert(apply([one],.hide) && !apply([one,two],.hide))
+    assert(visible().count == 2 && visible().filteredGifts.contains { $0.reference == second.reference })
+    assert(visible(b).count == 3 && server.gifts.count == 3 && server.gifts.last?.pinnedToTop == true)
+    assert(operations(store,a).isEmpty && owned(store,a).isEmpty)
+    assert(apply([one],.restore) && visible().count == 3)
+    assert(!apply([two],.transferCopy(a)) && !apply([one],.transferCopy(.init(-5))))
+    assert(apply([one,two,nftItem],.transferCopy(b)))
+    assert(!apply([one],.transferCopy(c)) && visible().count == 0 && visible().gifts.isEmpty)
+    assert(owned(store,b).count == 3 && Set(owned(store,b).map { $0.identifier }).count == 3)
+    assert(owned(store,b).allSatisfy { $0.text.isEmpty && $0.counterpartyId == 10 && VisualGramLocalAppearance.isLocalReference($0.reference(accountId:b)) })
+    if case let .unique(copy) = owned(store,b).last!.gift {
+        assert(copy.owner == .peerId(b) && copy.resellAmounts == nil && copy.giftAddress == nil)
+    } else { preconditionFailure() }
+    assert(operations(store,a).count == 1 && operations(store,a).first?.operationKind == .transfer)
+    assert(store.values["10"]?.stars == nil && store.values["10"]?.starsHistory == nil)
+    let saved = try JSONDecoder().decode([String:VisualGramAppearance].self,from:JSONEncoder().encode(store.values))
+    assert(saved["10"]?.hiddenTelegramGifts?.count == 3 && saved["20"]?.hiddenTelegramGifts == nil)
+    assert(apply([one,nftItem],.restore) && !apply([one,nftItem],.transferCopy(b)) && visible().count == 2)
+    assert(apply([one],.hide))
+    assert(cancel(store,a,operations(store,a)[0]) == .success)
+    assert(owned(store,b).isEmpty && visible().count == 2 && apply([one],.restore) && visible().count == 3)
+    print("PASS Telegram originals: private hide/restore, duplicate hearts, NFT copy, atomic rollback, no payment, ownership and persistence")
+}
+
 // 5k imported gifts and a single change must create exactly one real event.
 do {
     var profile = VisualGramAppearance()
@@ -77,6 +131,26 @@ do {
 let s=VisualGramLocalAppearance()
 let one=VisualGramGift(gift:.unique(nft(1)),counterpartyId:nil,date:1,text:"one")
 let two=VisualGramGift(gift:.unique(nft(2)),counterpartyId:nil,date:2,text:"two")
+do {
+    let batch = VisualGramLocalAppearance()
+    let ids: Set<String> = [one.identifier, two.identifier]
+    batch.values["10"] = .init(enabled: true, gifts: [one, two], stars: 49)
+    assert(!batch.transferSelectedNFTs(accountId: a, identifiers: ids, recipient: b, now: 50))
+    batch.values["10"]?.stars = 100
+    assert(!batch.transferSelectedNFTs(accountId: a, identifiers: ids, recipient: a, now: 50))
+    assert(!batch.transferSelectedNFTs(accountId: a, identifiers: ids.union(["gone"]), recipient: b, now: 50))
+    assert(!batch.deleteSelectedGifts(targetPeerId: a, identifiers: ids.union(["gone"])))
+    assert(owned(batch,a).count == 2 && batch.values["10"]?.stars == 100)
+    assert(batch.transferSelectedNFTs(accountId: a, identifiers: ids, recipient: b, now: 51))
+    assert(owned(batch,a).isEmpty && owned(batch,b).count == 2 && batch.values["10"]?.stars == 50)
+    let event = operations(batch,a).first { $0.operationKind == .transfer }!
+    assert(event.operationInputs?.count == 2)
+    assert(cancel(batch,a,event) == .success)
+    assert(owned(batch,a).count == 2 && owned(batch,b).isEmpty && batch.values["10"]?.stars == 100)
+    assert(batch.deleteSelectedGifts(targetPeerId: a, identifiers: ids))
+    assert(owned(batch,a).isEmpty)
+    print("PASS selection: stale, insufficient funds, transfer, single undo and batch delete")
+}
 s.values["10"] = .init(enabled:true,gifts:[one,two],stars:100)
 s.values["10"]?.giftOrder=[two.identifier,one.identifier]
 s.values["10"]?.gramCardGiftIds=[one.identifier];s.values["10"]?.gramCardBackgroundId=one.identifier
@@ -212,8 +286,59 @@ _ = cancel(restored,a,record);assert(restored.values["10"]?.gifts.count==1)
 VisualGramActivation.shared.hasAccess=true
 if case .success = cancel(restored,a,record) {} else { assertionFailure("persisted cancellation") }
 assert(owned(restored,a).isEmpty)
+// A staged edit is not a successful write when profile ownership rejects it.
+do {
+    let protected = VisualGramLocalAppearance()
+    assert(protected.topUpLocalGrams(accountId:b, amount:10, now:123))
+    let before = protected.values
+    let id = before["20"]!.gramHistory![0].id
+    protected.cloudProfilePolicies["20"] = true
+    assert(!protected.topUpLocalGrams(accountId:b, amount:1, now:124))
+    assert(!protected.saveBalanceHistoryOrder(target:b, currency:.grams, ids:[id]))
+    assert(!protected.deleteBalanceHistoryEntry(target:b, currency:.grams, id:id))
+    let edit = VisualGramGift.StarsTransaction.HistoryEdit(amount:20,date:125,comment:"changed")
+    assert(!protected.editBalanceHistoryEntry(target:b, currency:.grams, id:id, edit:edit))
+    assert(protected.values == before)
+    print("PASS protected wallet: rejected top-up, reorder, edit and deletion do not report success")
+}
 // Production central writes must send to an owner-controlled profile without changing it.
 VisualGramCloudSync.shared.enabled=true
+do {
+    let sender = VisualGramLocalAppearance()
+    sender.cloudProfilePolicies["20"] = true
+    sender.values["10"] = .init(enabled:true,gifts:[one,two],stars:100)
+    assert(sender.transferSelectedNFTs(accountId:a,identifiers:[one.identifier,two.identifier],recipient:b,now:899))
+    assert(sender.values["20"] == nil && sender.values["10"]?.cloudGiftOutbox?.count == 2)
+    let event = operations(sender,a).first { $0.operationKind == .transfer }!
+    assert(event.operationInputs?.count == 2 && cancel(sender,a,event) == .success)
+    assert(sender.values["10"]?.cloudGiftOutbox?.isEmpty == true && owned(sender,a).count == 2)
+    assert(sender.values["20"] == nil)
+    print("PASS signed-in remote recipient: no profile overwrite, two deliveries and queue rollback")
+}
+do {
+    let sender = VisualGramLocalAppearance()
+    sender.cloudProfilePolicies["20"] = true
+    let original = ProfileGiftsContext.State.StarGift(gift:.generic(bear),reference:.message(messageId:.init(peerId:b,namespace:0,id:50)),owner:a)
+    var copy = VisualGramCollectionImport.Item(gift:original.gift,date:1,sourceKey:"1")
+    copy.ownedKey = VisualGramLocalAppearance.telegramGiftKey(original,owner:a)
+    VisualGramActivation.shared.hasAccess = false
+    assert(!sender.applyTelegramGifts(accountId:a,items:[copy],action:.transferCopy(b),now:850))
+    assert(sender.values.isEmpty)
+    VisualGramActivation.shared.hasAccess = true
+    assert(sender.applyTelegramGifts(accountId:a,items:[copy],action:.transferCopy(b),now:851))
+    let cold = VisualGramLocalAppearance()
+    cold.cloudProfilePolicies["20"] = true
+    cold.values = try JSONDecoder().decode([String:VisualGramAppearance].self,from:JSONEncoder().encode(sender.values))
+    assert(!cold.applyTelegramGifts(accountId:a,items:[copy],action:.transferCopy(b),now:852))
+    assert(cold.values["20"] == nil && cold.values["10"]?.cloudGiftOutbox?.count == 1)
+    let outgoing = cold.values["10"]!.cloudGiftOutbox![0]
+    assert(UUID(uuidString: outgoing.identifier) != nil && outgoing.collectionSourceKey == nil && outgoing.text.isEmpty)
+    assert(VisualGramLocalAppearance.isLocalReference(outgoing.reference(accountId:a)))
+    assert(operations(cold,a).count == 1 && cancel(cold,a,operations(cold,a)[0]) == .success)
+    assert(cold.values["20"] == nil && cold.values["10"]?.hiddenTelegramGifts == nil)
+    assert(cold.values["10"]?.cloudGiftOutbox?.isEmpty == true)
+    print("PASS remote Telegram copy: access failure, private queue, no duplicate on restart, undo before delivery")
+}
 let remoteOwner=VisualGramLocalAppearance();remoteOwner.cloudProfilePolicies["20"]=true
 remoteOwner.values["10"] = .init(enabled:true,gifts:[one],stars:100)
 assert(remoteOwner.transferLocalGift(accountId:a,reference:one.reference(accountId:a),recipientPeerId:b,now:900))

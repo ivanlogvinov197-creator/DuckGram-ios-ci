@@ -15,6 +15,14 @@ def source_files(root):
         "tabs": (ui / "Sources/TelegramRootController.swift").read_text(encoding="utf-8"),
         "orbits": (peer / "ProfileScreen/Sources/PageCore/ProfileOrbitGiftsSource.swift").read_text(encoding="utf-8"),
         "header": (peer / "ProfileScreen/Sources/Actions/ProfileHeaderTapHandler.swift").read_text(encoding="utf-8"),
+        "chat": (ui / "Sources/ChatControllerNode.swift").read_text(encoding="utf-8"),
+        "panel": (ui / "Sources/ChatVerifiedPeerTitlePanelNode.swift").read_text(encoding="utf-8"),
+        "group": (peer / "ProfileScreen/Sources/ProfileGroupSnapshotAdapter.swift").read_text(encoding="utf-8"),
+        "component": (peer / "ProfileScreen/Sources/ProfileScreenComponent.swift").read_text(encoding="utf-8"),
+        "items": (peer / "PeerInfoScreen/Sources/PeerInfoProfileItems.swift").read_text(encoding="utf-8"),
+        "menu": (peer / "PeerInfoScreen/Sources/VisualGramAppearanceController.swift").read_text(encoding="utf-8"),
+        "title": (ui / "Components/ChatTitleView/Sources/ChatTitleComponent.swift").read_text(encoding="utf-8"),
+        "old_title": (ui / "Components/ChatTitleView/Sources/ChatTitleView.swift").read_text(encoding="utf-8"),
     }
 
 
@@ -24,13 +32,13 @@ def verify(files):
         start = data.index("public func " + name + "(")
         end = data.index("private func visualGramServer_" + name, start)
         wrapper = data[start:end]
-        for token in ("combineLatest(visualGramServer_", "VisualGramLocalAppearance.shared.changes",
+        for token in ("combineLatest(visualGramServer_", "VisualGramLocalAppearance.shared.ratingChanges(accountId: context.account.peerId, peerId: peerId)",
                       "visualGramProfileData(serverData, accountId: context.account.peerId, peerId: peerId)"):
             assert token in wrapper, (name, token)
     for token in ("serverData.visualGramCopy()", "targetPeerId: peerId", "guard appearance.enabled else { return data }",
                   "gift.direction == .received && gift.isHistoryOnly != true", "gift.savedToProfile != false",
                   "data.availablePanes.append(.gifts)", "data.cachedData = cached.withUpdatedStarGiftsCount",
-                  "store.displayWalletCard", "appearance.overridesBusinessHours", "appearance.pendingStarRating"):
+                  "store.displayWalletCard", "appearance.overridesBusinessHours", "appearance.ratingPlan", "plan.current(at: now)", "plan.upcoming(at: now)"):
         assert token in data, token
     route = files["route"]
     start = route.index("private func profileScreenRoute(")
@@ -46,6 +54,24 @@ def verify(files):
     for token in ("giftsContext.state, worn", "displayPeer(peer, accountId: context.account.peerId)"):
         assert token in files["orbits"], token
     assert "localGifts + (profileGifts?.currentState?.gifts ?? [])" in files["header"]
+    assert "appearance.displayVerification(for: data.serverPeer)" in data
+    assert "data.visualGramVerification != nil || hasVerification" in files["group"]
+    assert "component.data?.visualGramVerification ?? ProfileScreenComponent.peerVerification" in files["component"]
+    assert "if let verification = data.visualGramVerification {" in files["items"]
+    assert "local.displayVerification(for: EnginePeer(peer))" in files["title"]
+    assert "local.displayVerification(for: EnginePeer(original))" in files["old_title"]
+    for token in ("profile, case .legacyGroup = peer", "profile, case .channel = peer", "Namespaces.Peer.CloudGroup",
+                  "value.visualGramVerificationOrganization", "if groupOnly { break }", "!bot.flags.contains(.canEdit)"):
+        assert token in files["menu"], token
+    for text in ("Аккаунт верифицирован", "Бот верифицирован", "Канал верифицирован", "Группа верифицирована",
+                 r'description: "\(prefix) организацией «\(organization)»."'):
+        assert text in files["core"], text
+    assert "if isFirstTime, self.recordsDisplayNotice" in files["panel"]
+    for token in ("appearance.displayVerification(for: peer)", "raw.id == id", "verificationState.peerVerification == nil",
+                  "self.refreshVisualGramVerification(force: true)", "self.visualGramVerificationDisposable.dispose()",
+                  "panel.recordsDisplayNotice = false", "verificationState.updatedPeerVerification(verification)",
+                  'key: "visualGramVerification"', "self.visualGramVerificationPanel = nil"):
+        assert token in files["chat"], token
 
 
 def fixture(root, files):
@@ -55,10 +81,17 @@ def fixture(root, files):
     return '''import Foundation
 public enum EnginePeer {
     public typealias Id = Int
-    case user(Int), channel(Int)
+    case user(Int), channel(Int), legacyGroup(Int), secretChat
+    var isScam: Bool { if case .user(90) = self { return true }; return false }
+    var isFake: Bool { if case .user(91) = self { return true }; return false }
+    var isMonoForum: Bool { if case .channel(8) = self { return true }; return false }
 }
-extension Int { var botInfo: Int? { self == 4 ? 1 : nil } }
-struct PeerVerification { var botId: Int; var iconFileId: Int64; var description: String; var descriptionEntities: [Int] }
+enum ChannelInfo { case group, broadcast }
+extension Int {
+ var botInfo: Int? { self == 4 ? 1 : nil }
+ var info: ChannelInfo { self == 6 ? .group : .broadcast }
+}
+public struct PeerVerification: Equatable { var botId: Int; var iconFileId: Int64; var description: String; var descriptionEntities: [Int] }
 struct ChannelSettings { let boosts: Int32? }
 final class CachedChannelData: EngineCachedPeerData {
  var boosts: Int32?
@@ -67,8 +100,15 @@ final class CachedChannelData: EngineCachedPeerData {
  func withUpdatedVerification(_ x: PeerVerification?) -> CachedChannelData { let c = withUpdatedAppliedBoosts(boosts); c.verification = x; return c }
 }
 public protocol EngineCachedPeerData {}
+final class CachedGroupData: EngineCachedPeerData {}
 struct Rating: Equatable { let value: Int }
 struct Pending { let timestamp: Int32; let rating: Rating }
+struct Plan {
+ let rating: Rating
+ let pending: Pending?
+ func current(at now: Int64) -> Rating { if let pending, pending.timestamp <= now { return pending.rating }; return rating }
+ func upcoming(at now: Int64) -> Pending? { if let pending, pending.timestamp > now { return pending }; return nil }
+}
 public struct StarsAmount: Equatable { var value: Int64; var nanos: Int32; static let zero = Self(value: 0, nanos: 0) }
 public enum StarsContext {
  public struct State {
@@ -91,6 +131,7 @@ final class CachedUserData: EngineCachedPeerData {
 }
 enum Pane: Equatable { case media, gifts }
 final class PeerInfoScreenData {
+ var visualGramVerification: PeerVerification?
  var peer: EnginePeer?; var serverPeer: EnginePeer?; var cachedData: EngineCachedPeerData?
  var forceIsContact = false; var availablePanes: [Pane] = [.media]
  var profileGiftsContext: Int? = 1; var profileGiftsCollectionsContext: Int? = 1
@@ -99,7 +140,10 @@ final class PeerInfoScreenData {
  func visualGramCopy() -> PeerInfoScreenData { let c = PeerInfoScreenData(cachedData!); c.peer = peer; c.serverPeer = serverPeer; c.availablePanes = availablePanes; c.profileGiftsContext = profileGiftsContext; c.profileGiftsCollectionsContext = profileGiftsCollectionsContext; c.starsState = starsState; c.tonState = tonState; c.walletBalance = walletBalance; return c }
 }
 struct Gift { enum Direction { case received, sent }; var direction: Direction = .received; var isHistoryOnly: Bool?; var savedToProfile: Bool? = true }
-struct Appearance {
+typealias Appearance = VisualGramAppearance
+public struct VisualGramAppearance {
+ var ratingPlan: Plan? { starRating.map { Plan(rating: $0, pending: pendingStarRating) } }
+ var verificationSource: String?
  var enabled = false; var verification: PeerVerification?; var starRating: Rating?; var pendingStarRating: Pending?
  var overridesBusinessHours: Bool?; var businessHours: Int?; var overridesBusinessLocation: Bool?; var businessLocation: Int?
  var gifts: [Gift] = []; var stars: Int64?; var grams: Int64?
@@ -123,6 +167,13 @@ store.values["1:2"] = local
 let shown = visualGramProfileData(server, accountId: 1, peerId: 2)
 assert((shown.cachedData as! CachedUserData).starGiftsCount == 4 && shown.availablePanes == [.media, .gifts])
 assert((shown.cachedData as! CachedUserData).rating == .init(value: 7) && (shown.cachedData as! CachedUserData).hours == 9)
+store.values["1:2"]?.pendingStarRating = Pending(timestamp: .max, rating: .init(value: 9))
+let before = visualGramProfileData(server, accountId: 1, peerId: 2).cachedData as! CachedUserData
+assert(before.rating?.value == 7 && before.pending?.rating.value == 9)
+store.values["1:2"]?.pendingStarRating = Pending(timestamp: 1, rating: .init(value: 9))
+let after = visualGramProfileData(server, accountId: 1, peerId: 2).cachedData as! CachedUserData
+assert(after.rating?.value == 9 && after.pending == nil)
+store.values["1:2"] = local
 assert(cached.starGiftsCount == 3 && cached.rating == nil && server.availablePanes == [.media], "server data must not be mutated")
 assert(shown.forceIsContact)
 assert((visualGramProfileData(server, accountId: 9, peerId: 2).cachedData as! CachedUserData).starGiftsCount == 3, "account scope")
@@ -140,17 +191,36 @@ assert(overlaid.transactions == [4] && overlaid.subscriptions == [1] && !overlai
 local.stars = 88; store.values["1:1"] = local
 assert(visualGramProfileData(server, accountId: 1, peerId: 1).starsState?.balance.value == 88, "subsequent change uses fresh snapshot")
 local.enabled = true
-local.verification = .init(botId: 7, iconFileId: 123, description: "Test", descriptionEntities: [])
-for (id, subject) in [(2, "Аккаунт"), (4, "Бот"), (5, "Канал")] {
+local.verificationSource = "hold"
+local.verification = .init(botId: 7, iconFileId: 123, description: "Бот верифицирован организацией «Hold».", descriptionEntities: [5])
+for (id, subject) in [(2, "Аккаунт верифицирован"), (4, "Бот верифицирован"), (5, "Канал верифицирован"),
+                      (6, "Группа верифицирована"), (7, "Группа верифицирована"), (8, "Группа верифицирована")] {
     store.values["1:" + String(id)] = local
     let sample = PeerInfoScreenData(CachedUserData())
-    sample.serverPeer = id == 5 ? .channel(id) : .user(id)
-    if id == 5 { sample.cachedData = CachedChannelData() }
-    let result = visualGramProfileData(sample, accountId: 1, peerId: id).cachedData
-    let verified = (result as? CachedChannelData)?.verification ?? (result as? CachedUserData)?.verification
-    assert(verified?.description.hasPrefix(subject) == true)
+    sample.serverPeer = id == 7 ? .legacyGroup(id) : (id >= 5 ? .channel(id) : .user(id))
+    if id == 7 { sample.cachedData = CachedGroupData() }
+    else if id >= 5 { sample.cachedData = CachedChannelData() }
+    let profile = visualGramProfileData(sample, accountId: 1, peerId: id)
+    let result = profile.cachedData
+    let verified = profile.visualGramVerification
+    assert(verified?.description == subject + " организацией «Hold».")
+    assert(verified?.botId == 7 && verified?.iconFileId == 123 && verified?.descriptionEntities == [])
+    if id != 7 { assert(((result as? CachedChannelData)?.verification ?? (result as? CachedUserData)?.verification) == verified) }
+    assert(sample.visualGramVerification == nil && (sample.cachedData as? CachedUserData)?.verification == nil)
+    assert(visualGramProfileData(sample, accountId: 99, peerId: id).visualGramVerification == nil)
     if id == 5 { assert((result as? CachedChannelData)?.boosts == 8) }
 }
+local.verificationSource = nil
+assert(local.displayVerification(for: .user(2))?.description == "Аккаунт верифицирован организацией «Hold».")
+local.verificationSource = "starsov"
+assert(local.displayVerification(for: .user(4))?.description == "Бот верифицирован организацией «Major».")
+assert(local.displayVerification(for: .channel(6))?.description == "Группа верифицирована организацией «Major».")
+assert(local.displayVerification(for: .secretChat) == nil && local.displayVerification(for: nil) == nil)
+assert(local.displayVerification(for: .user(90)) == nil && local.displayVerification(for: .user(91)) == nil)
+local.enabled = false
+assert(local.displayVerification(for: .user(2)) == nil)
+local.enabled = true; local.verification = nil
+assert(local.displayVerification(for: .user(2)) == nil)
 let candidates: [ProfileOrbitGiftCandidate] = [.init(id: "local-pepe", isPinned: true, uniqueId: 10), .init(id: "local-cap", isPinned: true, uniqueId: 11), .init(id: "normal", isPinned: true, uniqueId: nil), .init(id: "local-pepe", isPinned: true, uniqueId: 10)]
 assert(profileOrbitGifts(candidates, wornGiftId: nil, limit: 6) == ["local-pepe", "local-cap"])
 assert(profileOrbitGifts(candidates, wornGiftId: 10, limit: 6) == ["local-cap"])
@@ -166,9 +236,12 @@ if __name__ == "__main__":
     args = parser.parse_args()
     files = source_files(args.root)
     verify(files)
-    mutations = [("data", "VisualGramLocalAppearance.shared.changes"), ("data", "targetPeerId: peerId"),
+    mutations = [("data", "VisualGramLocalAppearance.shared.ratingChanges(accountId: context.account.peerId, peerId: peerId)"), ("data", "targetPeerId: peerId"),
                  ("data", "data.availablePanes.append(.gifts)"), ("route", ".profileV2Enabled ?? true, botHasProfileWidget: false,"),
-                 ("orbits", "giftsContext.state, worn"), ("header", "localGifts + (profileGifts?.currentState?.gifts ?? [])")]
+                 ("orbits", "giftsContext.state, worn"), ("header", "localGifts + (profileGifts?.currentState?.gifts ?? [])"),
+                 ("panel", "self.recordsDisplayNotice"), ("chat", "panel.recordsDisplayNotice = false"),
+                 ("chat", "verificationState.peerVerification == nil"), ("group", "data.visualGramVerification != nil"),
+                 ("menu", "profile, case .legacyGroup = peer"), ("core", "Группа верифицирована")]
     for name, token in mutations:
         broken = dict(files)
         broken[name] = broken[name].replace(token, "REMOVED_PROFILE_BRIDGE")
@@ -178,7 +251,7 @@ if __name__ == "__main__":
             continue
         raise AssertionError("Missing regression boundary: " + token)
     swift = fixture(args.root, files)
-    print("PASS shared native profile/settings sources and six negative regressions")
+    print(f"PASS shared profile/settings, chat verification and {len(mutations)} negative regressions")
     if not args.static_only:
         with tempfile.TemporaryDirectory(prefix="duckgram-native-profile-") as temp:
             source = Path(temp) / "main.swift"

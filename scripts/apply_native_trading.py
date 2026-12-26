@@ -20,7 +20,7 @@ def apply_trading(root):
     core = root / 'submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift'
     signature = 'func _internal_transferStarGift(account: Account, prepaid: Bool, reference: StarGiftReference, peerId: EnginePeer.Id) -> Signal<Never, TransferStarGiftError> {\n'
     replace(core, signature, signature + '''    if VisualGramLocalAppearance.isLocalReference(reference) {
-        return VisualGramLocalAppearance.shared.transferLocalGift(accountId: account.peerId, reference: reference, recipientPeerId: peerId, now: Int32(clamping: Int64(Date().timeIntervalSince1970))) ? .complete() : .fail(.generic)
+        return VisualGramLocalAppearance.shared.transferLocalGift(accountId: account.peerId, reference: reference, recipientPeerId: peerId, now: account.network.getApproximateRemoteTimestamp()) ? .complete() : .fail(.generic)
     }
 ''')
     signature = 'func _internal_updateStarGiftResalePrice(account: Account, reference: StarGiftReference, price: CurrencyAmount?) -> Signal<Never, UpdateStarGiftPriceError> {\n'
@@ -153,7 +153,7 @@ def apply_trading(root):
                     guard let self, let controller else { return }
                     let picker = context.sharedContext.makePremiumGiftController(context: context, source: .starGiftTransfer(birthdays, reference, gift, VisualGramLocalAppearance.localGiftTransferStars, nil, false, savedToProfile: true), completion: { [weak self, weak controller] peerIds in
                         guard let self, let recipient = peerIds.first else { return .complete() }
-                        guard VisualGramLocalAppearance.shared.transferLocalGift(accountId: context.account.peerId, reference: reference, recipientPeerId: recipient, now: Int32(clamping: Int64(Date().timeIntervalSince1970))) else {
+                        guard VisualGramLocalAppearance.shared.transferLocalGift(accountId: context.account.peerId, reference: reference, recipientPeerId: recipient, now: context.account.network.getApproximateRemoteTimestamp()) else {
                             self.showAttributeInfo(tag: self.statusTag, text: "Подарок больше не принадлежит этому аккаунту.")
                             return .complete()
                         }
@@ -266,7 +266,7 @@ func visualGramBuyLocalGift(context: AccountContext, recipientPeerId: EnginePeer
         var dismissImpl: (() -> Void)?
         let alert = giftPurchaseAlertController(context: context, gift: gift, showAttributes: true, peer: peer, animateBalanceOverlay: true, autoDismissOnCommit: false, navigationController: controller.navigationController as? NavigationController, commit: { currency in
             let result: VisualGramGiftPurchaseResult
-            let now = Int32(clamping: Int64(Date().timeIntervalSince1970))
+            let now = context.account.network.getApproximateRemoteTimestamp()
             if currency == .ton, let price = store.localGramPrice(accountId: context.account.peerId, gift: purchaseGift) {
                 result = store.buyLocalGiftWithGrams(accountId: context.account.peerId, recipientPeerId: recipientPeerId, gift: purchaseGift, price: price, requireListing: requireListing, now: now)
             } else if currency == .stars, let price = gift.resellAmounts?.first(where: { $0.currency == .stars })?.amount.value {

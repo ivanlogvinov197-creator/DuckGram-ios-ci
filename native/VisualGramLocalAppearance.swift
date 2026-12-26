@@ -126,7 +126,18 @@ public struct VisualGramGift: Codable, Equatable {
     public var tonOwnerAddress: String?
 
     public static func validTonOwnerAddress(_ address: String) -> Bool {
-        if address.range(of: #"^(0|-1):[0-9a-fA-F]{64}$"#, options: .regularExpression) != nil { return true }
+        // TON DNS names are display labels only. Never resolve them for payment.
+        guard address.utf8.count <= 126 else { return false }
+        if address.contains(".") {
+            let parts = address.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count >= 2, parts.last?.lowercased() == "ton",
+                  parts[parts.count - 2].utf8.count >= 4 else { return false }
+            return parts.dropLast().allSatisfy { part in
+                !part.isEmpty && part.first != "-" && part.last != "-" &&
+                    part.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+            }
+        }
+        if address.range(of: #"\A(0|-1):[0-9a-fA-F]{64}\z"#, options: .regularExpression) != nil { return true }
         let normalized = address.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         guard normalized.utf8.count == 48, let data = Data(base64Encoded: normalized), data.count == 36,
               (data[0] & 0x7f == 0x11 || data[0] & 0x7f == 0x51), data[1] == 0 || data[1] == 255 else { return false }
@@ -238,6 +249,14 @@ public struct VisualGramAppearance: Codable, Equatable {
     var cloudDeliveryIds: [String]?
     public var enabled = false
     public var premium = false
+    var premiumBusinessData: Data?
+    var premiumFolderTags: Bool?
+    var premiumFolderOrder: [Int32]?
+    var premiumFolderColors: [String: Int32]?
+    var premiumReactionChoices: [String: [String]]?
+    var premiumTagTitles: [String: String]?
+    var premiumTagThreads: [String: Int64]?
+    var premiumChecklists: [String: Data]?
     public var verified = false
     public var verification: PeerVerification?
     public var verificationSource: String?
@@ -248,9 +267,14 @@ public struct VisualGramAppearance: Codable, Equatable {
     public var giftOperationHistory: [VisualGramGift]?
     public var premiumGifts: [VisualGramPremiumGift]?
     public var giftOrder: [String]?
+    // nil follows Telegram. An explicit list is the complete DuckGram pin order.
+    public var giftPinOrder: [String]?
+    // Private projection only. Values identify the specific action that hid each original.
+    public var hiddenTelegramGifts: [String: String]?
     public var stars: Int64?
     public var grams: Int64?
     public var hideProfileGramCard: Bool?
+    public var gramDisplayAddress: String?
     public var demoMessageStars: Int64?
     public var gramStarsPerUnit: Int64?
     public var gramHistory: [VisualGramGift.StarsTransaction]?
@@ -385,15 +409,19 @@ public final class VisualGramLocalAppearance {
 
     func snapshotValues() -> [String: VisualGramAppearance] {
         guard VisualGramActivation.shared.authorizesAppearance() else { return [:] }
+        let inactive = VisualGramInactiveProfiles.snapshot()
+        func visible(_ values: [String: VisualGramAppearance]) -> [String: VisualGramAppearance] {
+            return inactive.isEmpty ? values : values.filter { !inactive.contains($0.key) }
+        }
         if Thread.isMainThread {
             self.readLock.lock()
             let snapshot = self.savingSnapshot
             self.readLock.unlock()
-            if let snapshot { return snapshot.local }
+            if let snapshot { return visible(snapshot.local) }
         }
         self.lock.lock()
         defer { self.lock.unlock() }
-        return self.values
+        return visible(self.values)
     }
 
     private func cloudDeliveryObject(_ gift: VisualGramGift, account: Int64) -> [String: Any]? {
@@ -422,8 +450,17 @@ public final class VisualGramLocalAppearance {
         } else {
             self.values = [:]
         }
-        self.activationObserver = NotificationCenter.default.addObserver(forName: VisualGramActivation.changed, object: nil, queue: nil) { [weak self] _ in
+        self.activationObserver = NotificationCenter.default.addObserver(forName: VisualGramActivation.changed, object: nil, queue: nil) { [weak self] event in
             guard let self = self else { return }
+            // A lease refresh does not change the collection. Avoid decrypting
+            // the entire vault and invalidating every open chat on renewal.
+            if event.userInfo?["unchangedLease"] as? Bool == true,
+               let key = VisualGramActivation.shared.appearanceStorageKey() {
+                self.lock.lock()
+                let loaded = self.vaultKey == key
+                self.lock.unlock()
+                if loaded && self.defaults.object(forKey: "visualgram.appearance.pendingChatHides.v1") == nil { return }
+            }
             self.restoreProtectedValues()
             self.lock.lock()
             self.revisionValue &+= 1
@@ -435,9 +472,11 @@ public final class VisualGramLocalAppearance {
         VisualGramCloudSync.shared.configure(export: { [weak self] account in
             guard let self, VisualGramActivation.shared.authorizesAppearance(),
                   let localAccount = VisualGramCloudIdentity.localPeerId(accountId: account) else { return nil }
-            self.lock.lock(); defer { self.lock.unlock() }
-            guard self.vaultKey != nil else { return nil }
-            let own = self.values[String(localAccount)] ?? VisualGramAppearance()
+            self.lock.lock()
+            guard self.vaultKey != nil else { self.lock.unlock(); return nil }
+            let snapshot = self.values[String(localAccount)]
+            self.lock.unlock()
+            let own = snapshot ?? VisualGramAppearance()
             for gift in own.cloudGiftOutbox ?? [] {
                 // Older builds queued seller history as a transfer. Only the buyer can send it.
                 if gift.identifier.hasPrefix("sent:"), let event = gift.lifecycleEventId,
@@ -450,20 +489,27 @@ public final class VisualGramLocalAppearance {
                 object = object.filter { allowed.contains($0.key) }
                 VisualGramCloudSync.shared.queueGift(accountId: account, recipient: recipient, id: gift.identifier, gift: object)
             }
-            return try? JSONEncoder().encode(self.values[String(localAccount)].map { ["own": $0] } ?? [:])
-        }, install: { [weak self] account, remote, expected in
+            return try? JSONEncoder().encode(snapshot.map { ["own": $0] } ?? [:])
+        }, install: { [weak self] account, remote, expected, ticket in
             guard let self, let localAccount = VisualGramCloudIdentity.localPeerId(accountId: account),
                   let decoded = try? JSONDecoder().decode([String: VisualGramAppearance].self, from: remote),
                   Set(decoded.keys).isSubset(of: ["own"]) else { return false }
             self.lock.lock()
-            guard VisualGramActivation.shared.authorizesAppearance(), self.vaultKey != nil,
-                  let current = try? JSONEncoder().encode(self.values[String(localAccount)].map { ["own": $0] } ?? [:]),
+            let revisionAtRead = self.revisionValue
+            let snapshot = self.values[String(localAccount)]
+            self.lock.unlock()
+            guard let current = try? JSONEncoder().encode(snapshot.map { ["own": $0] } ?? [:]),
                   let currentJSON = try? JSONSerialization.jsonObject(with: current),
                   let expectedJSON = try? JSONSerialization.jsonObject(with: expected),
-                  VisualGramCloudMerge.equal(currentJSON, expectedJSON) else { self.lock.unlock(); return false }
+                  VisualGramCloudMerge.equal(currentJSON, expectedJSON) else { return false }
+            let updated = decoded["own"] ?? VisualGramAppearance()
+            let unchanged = snapshot == updated
+            self.lock.lock()
+            guard !ticket.isCancelled, self.revisionValue == revisionAtRead, VisualGramActivation.shared.authorizesAppearance(),
+                  VisualGramCloudSync.shared.enabled, self.vaultKey != nil else { self.lock.unlock(); return false }
+            if unchanged { self.lock.unlock(); return true }
             var candidate = self.values
-            candidate[String(localAccount)] = decoded["own"] ?? VisualGramAppearance()
-            if candidate == self.values { self.lock.unlock(); return true }
+            candidate[String(localAccount)] = updated
             guard self.writeProtectedValues(candidate) else { self.lock.unlock(); return false }
             self.values = candidate; self.revisionValue &+= 1
             let revision = self.revisionValue; self.lock.unlock()
@@ -472,13 +518,25 @@ public final class VisualGramLocalAppearance {
         }, publish: { [weak self] account in
             guard let self, VisualGramActivation.shared.authorizesAppearance(),
                   let localAccount = VisualGramCloudIdentity.localPeerId(accountId: account) else { return nil }
-            self.lock.lock(); defer { self.lock.unlock() }
+            self.lock.lock()
             var own = self.values[String(localAccount)] ?? VisualGramAppearance()
+            self.lock.unlock()
             own.gifts = own.gifts.filter { $0.direction == .received && $0.isHistoryOnly != true && $0.savedToProfile != false && !$0.isBurnedCollectible }.map { gift in
                 var gift = gift; gift.text = ""; gift.textEntities = nil
                 gift.gift = gift.displayGift(accountId: EnginePeer.Id(localAccount))
                 gift.counterpartyId = nil
                 return gift
+            }
+            // Extend the public ordering with ranked collectible slugs. Old clients
+            // ignore unknown order keys. Never publish Telegram message references.
+            if let pins = own.giftPinOrder, !own.gifts.isEmpty {
+                let visible = Set(own.gifts.compactMap { gift -> String? in
+                    if gift.pinnedToTop == true, case let .unique(nft) = gift.gift { return "local:" + nft.slug }
+                    return nil
+                })
+                own.giftOrder = Self.publicGiftOrder(order: own.giftOrder, pins: pins.filter {
+                    $0.hasPrefix("nft:") || visible.contains($0)
+                })
             }
             guard let data = try? JSONEncoder().encode(own), var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
             let allowed: Set<String> = ["enabled", "premium", "verified", "verification", "verificationSource", "usernames", "overridesEmojiStatus", "emojiStatus", "gifts", "giftOrder", "collections", "overridesProfileStyle", "profileColor", "profileBackgroundEmojiId", "nameColor", "nameBackgroundEmojiId", "overridesBusinessHours", "businessHours", "overridesBusinessLocation", "businessLocation", "starRating", "pendingStarRating", "profileChannelId", "demoMessageStars"]
@@ -569,7 +627,10 @@ public final class VisualGramLocalAppearance {
                    let fields = object as? [String: Any] {
                     for (key, value) in fields { normalized[key] = value }
                     if let data = try? JSONSerialization.data(withJSONObject: normalized),
-                       let decoded = try? JSONDecoder().decode(VisualGramAppearance.self, from: data) { profile = decoded }
+                       let decoded = try? JSONDecoder().decode(VisualGramAppearance.self, from: data) {
+                        profile = decoded
+                        Self.readPublicGiftOrder(&profile)
+                    }
                 }
                 self.cloudProfiles[localKey] = profile; self.cloudProfileTimes[localKey] = ProcessInfo.processInfo.systemUptime
             }
@@ -586,6 +647,17 @@ public final class VisualGramLocalAppearance {
             }
             self.revisionValue &+= 1; let revision = self.revisionValue; self.lock.unlock()
             Queue.mainQueue().async { self.revision.set(revision) }
+        }, giftPending: { [weak self] account, recipient, id in
+            guard let self, let owner = VisualGramCloudIdentity.localPeerId(accountId: account),
+                  let target = VisualGramCloudIdentity.localPeerId(accountId: recipient) else { return false }
+            // A presentation snapshot may predate a concurrent undo. Only accept
+            // the latest committed outbox. Retry busy storage without blocking UI.
+            guard self.lock.try() else { return nil }
+            defer { self.lock.unlock() }
+            guard self.vaultKey != nil else { return false }
+            return self.values[String(owner)]?.cloudGiftOutbox?.contains(where: {
+                $0.identifier == id && $0.counterpartyId == target && $0.direction == .sent
+            }) == true
         }, sent: { [weak self] account, id in
             guard let localAccount = VisualGramCloudIdentity.localPeerId(accountId: account) else { return }
             self?.updateValues(recordOperations: false) { values in values[String(localAccount)]?.cloudGiftOutbox?.removeAll { $0.identifier == id } }
@@ -643,7 +715,7 @@ public final class VisualGramLocalAppearance {
     }
 
     // Only cache small UI projections while the same committed revision remains accessible.
-    var giftDisplayRevision: Int32? {
+    public var giftDisplayRevision: Int32? {
         guard VisualGramActivation.shared.authorizesAppearance() else { return nil }
         if self.lock.try() {
             defer { self.lock.unlock() }
@@ -656,6 +728,19 @@ public final class VisualGramLocalAppearance {
 
     public var changes: Signal<Int32, NoError> {
         return self.revision.get()
+    }
+
+    public func hasVisualPremium(accountId: EnginePeer.Id) -> Bool {
+        let current = self.appearance(accountId: accountId)
+        return current.enabled && current.premium
+    }
+
+    func refreshEmojiHistory() {
+        // A new rendering of an existing message must not enqueue a backup.
+        self.lock.lock()
+        let value = self.revisionValue
+        self.lock.unlock()
+        Queue.mainQueue().async { self.revision.set(value) }
     }
 
     public var protectedStorageWarning: String? {
@@ -693,14 +778,18 @@ public final class VisualGramLocalAppearance {
         guard VisualGramActivation.shared.authorizesAppearance() else { return [] }
         self.lock.lock()
         defer { self.lock.unlock() }
-        return self.values.values.flatMap { $0.scheduledGifts ?? [] }
+        let inactive = VisualGramInactiveProfiles.snapshot()
+        return self.values.flatMap { key, value -> [VisualGramScheduledGift] in
+            inactive.contains(key) ? [] : (value.scheduledGifts ?? [])
+        }
     }
 
     public func deliverAllScheduledGifts(now: Int32) -> [VisualGramScheduledGift] {
         guard VisualGramActivation.shared.authorizesAppearance() else { return [] }
         self.lock.lock()
+        let inactive = VisualGramInactiveProfiles.snapshot()
         let accounts = self.values.compactMap { key, value -> EnginePeer.Id? in
-            guard !(value.scheduledGifts ?? []).isEmpty, let id = Int64(key) else { return nil }
+            guard !inactive.contains(key), !(value.scheduledGifts ?? []).isEmpty, let id = Int64(key) else { return nil }
             return EnginePeer.Id(id)
         }
         self.lock.unlock()
@@ -716,6 +805,7 @@ public final class VisualGramLocalAppearance {
             self.readLock.unlock()
             if let snapshot {
                 let key = String(target)
+                if VisualGramInactiveProfiles.snapshot().contains(key) { return snapshot.published[key] ?? VisualGramAppearance() }
                 if target != accountId.toInt64(), snapshot.managed[key] == true,
                    let raw = VisualGramCloudIdentity.accountId(localPeerId: target),
                    !VisualGramCloudSync.shared.isLocalAccount(raw) {
@@ -736,6 +826,7 @@ public final class VisualGramLocalAppearance {
             }
         }
         // The owner's published profile has priority even when this viewer opts out.
+        if VisualGramInactiveProfiles.snapshot().contains(String(target)) { return self.cloudProfiles[String(target)] ?? VisualGramAppearance() }
         if target != accountId.toInt64(), self.cloudProfilePolicies[String(target)] == true,
            let raw = VisualGramCloudIdentity.accountId(localPeerId: target),
            !VisualGramCloudSync.shared.isLocalAccount(raw) {
@@ -748,6 +839,7 @@ public final class VisualGramLocalAppearance {
     private var savingSnapshot: (local: [String: VisualGramAppearance], published: [String: VisualGramAppearance], managed: [String: Bool], purged: Set<String>, revision: Int32)?
 
     public func canEditProfile(accountId: EnginePeer.Id, targetPeerId: EnginePeer.Id) -> Bool {
+        if VisualGramInactiveProfiles.snapshot().contains(String(targetPeerId.toInt64())) { return false }
         if accountId == targetPeerId { return true }
         guard let raw = VisualGramCloudIdentity.accountId(localPeerId: targetPeerId.toInt64()) else { return true }
         if VisualGramCloudSync.shared.isLocalAccount(raw) { return true }
@@ -757,9 +849,15 @@ public final class VisualGramLocalAppearance {
     }
 
     private func canWriteProfiles(previous: [String: VisualGramAppearance], candidate: inout [String: VisualGramAppearance]) -> Bool {
-        for (key, managed) in self.cloudProfilePolicies where managed && candidate[key] != nil && candidate[key] != previous[key] {
+        let inactive = VisualGramInactiveProfiles.snapshot()
+        let protected = inactive.union(self.cloudProfilePolicies.compactMap { $0.value ? $0.key : nil })
+        for key in protected where candidate[key] != previous[key] {
+            if candidate[key] == nil {
+                if inactive.contains(key) { return false }
+                continue
+            }
             guard let local = Int64(key), let raw = VisualGramCloudIdentity.accountId(localPeerId: local),
-                  !VisualGramCloudSync.shared.isLocalAccount(raw) else { continue }
+                  inactive.contains(key) || !VisualGramCloudSync.shared.isLocalAccount(raw) else { continue }
             let original = previous[key] ?? VisualGramAppearance()
             guard var proposed = candidate[key] else { continue }
             let incoming = proposed.gifts.filter { $0.direction == .received && $0.isHistoryOnly != true && !original.gifts.contains($0) }
@@ -767,7 +865,7 @@ public final class VisualGramLocalAppearance {
             // that gift must never modify an independently synchronized owner.
             guard !incoming.isEmpty, incoming.allSatisfy({ gift in
                 guard let sender = gift.counterpartyId, let senderRaw = VisualGramCloudIdentity.accountId(localPeerId: sender),
-                      VisualGramCloudSync.shared.isLocalAccount(senderRaw) else { return false }
+                      !inactive.contains(String(sender)), VisualGramCloudSync.shared.isLocalAccount(senderRaw) else { return false }
                 let oldIds = Set((previous[String(sender)]?.gifts ?? []).map { $0.identifier })
                 return (candidate[String(sender)]?.gifts ?? []).contains { sent in
                     sent.direction == .sent && sent.counterpartyId == local && !oldIds.contains(sent.identifier)
@@ -802,12 +900,19 @@ public final class VisualGramLocalAppearance {
         var hasNewOutgoingGift = false
         for key in self.cloudProfilePurges { candidate.removeValue(forKey: key) }
         transform(&candidate)
+        // Do not reactivate a stale override after the last visible gift was removed.
+        for key in Array(candidate.keys) where candidate[key]?.giftPinOrder != nil {
+            if candidate[key]?.gifts.contains(where: { $0.direction == .received && $0.isHistoryOnly != true && $0.savedToProfile != false }) != true {
+                candidate[key]?.giftPinOrder = nil
+            }
+        }
         guard self.canWriteProfiles(previous: previous, candidate: &candidate) else { self.lock.unlock(); return false }
         if recordOperations {
             let beforeJournal = candidate
             Self.recordGiftOperations(previous: previous, values: &candidate)
             // The sender's journal may name a remote participant. Keep its event
             // locally, without recreating that participant's protected profile.
+            for key in VisualGramInactiveProfiles.snapshot() { candidate[key] = beforeJournal[key] }
             for (key, managed) in self.cloudProfilePolicies where managed {
                 if let local = Int64(key), let raw = VisualGramCloudIdentity.accountId(localPeerId: local),
                    !VisualGramCloudSync.shared.isLocalAccount(raw) { candidate[key] = beforeJournal[key] }
@@ -843,7 +948,8 @@ public final class VisualGramLocalAppearance {
         let target = (targetPeerId ?? accountId).toInt64()
         let targetKey = String(target)
         self.updateValues(recordOperations: false) { values in
-            for key in Array(values.keys) {
+            let inactive = VisualGramInactiveProfiles.snapshot()
+            for key in Array(values.keys) where !inactive.contains(key) {
                 values[key]?.scheduledGifts?.removeAll { $0.targetPeerId == target }
             }
             let remaining = values[targetKey]?.scheduledGifts ?? []

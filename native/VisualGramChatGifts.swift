@@ -1,8 +1,26 @@
 import Foundation
 import Postbox
 
+// Telegram stores timestamps in whole seconds. When the user types immediately
+// after a gift, the high synthetic namespace must not put it below the reply.
+public func visualGramChatPrecedes(_ lhs: EngineMessage.Index, _ rhs: EngineMessage.Index) -> Bool {
+    if lhs.timestamp == rhs.timestamp {
+        let leftLocal = lhs.id.namespace == Int32.max - 42
+        let rightLocal = rhs.id.namespace == Int32.max - 42
+        if leftLocal != rightLocal { return leftLocal }
+    }
+    return lhs < rhs
+}
+
 public func visualGramChatPreviewPeerIds(accountId: EnginePeer.Id) -> Set<EnginePeer.Id> {
-    visualGramChatPreviewPeerIds(accountId: accountId, profiles: VisualGramLocalAppearance.shared.snapshotValues())
+    let profiles = VisualGramLocalAppearance.shared.snapshotValues()
+    var ids = visualGramChatPreviewPeerIds(accountId: accountId, profiles: profiles)
+    if let own = profiles[String(accountId.toInt64())], own.enabled, let chats = own.premiumChecklists {
+        for key in chats.keys {
+            if let id = Int64(key), VisualGramChecklist.supported(EnginePeer.Id(id)) { ids.insert(EnginePeer.Id(id)) }
+        }
+    }
+    return ids
 }
 
 func visualGramChatPreviewPeerIds(accountId: EnginePeer.Id, profiles: [String: VisualGramAppearance]) -> Set<EnginePeer.Id> {
@@ -30,10 +48,50 @@ func visualGramChatPreviewPeerIds(accountId: EnginePeer.Id, profiles: [String: V
 }
 
 // These messages are rendered from the local gift store in both chat surfaces.
-public func visualGramChatGiftMessages(accountPeerId ownId: EnginePeer.Id, peer: EnginePeer, accountPeer: EnginePeer?, fromTimestamp: Int32?, throughTimestamp: Int32?) -> [EngineMessage] {
+// One index per preview subscription. Keep only offsets, never a second
+// collection or a copy of the messages after a logout or access change.
+public final class VisualGramChatPreviewIndex {
+    private let owner: EnginePeer.Id
+    private let revision: Int32?
+    private let offsets: [Int64: [Int]]
+
+    public init(accountId: EnginePeer.Id) {
+        self.owner = accountId
+        let store = VisualGramLocalAppearance.shared
+        let version = store.giftDisplayRevision
+        let value = store.appearance(accountId: accountId)
+        var grouped: [Int64: [Int]] = [:]
+        if value.enabled, version != nil {
+            for (index, gift) in value.gifts.enumerated() {
+                if let id = gift.counterpartyId { grouped[id, default: []].append(index) }
+            }
+        }
+        self.revision = version == store.giftDisplayRevision ? version : nil
+        self.offsets = grouped
+    }
+
+    fileprivate func gifts(accountId: EnginePeer.Id, peerId: EnginePeer.Id) -> [VisualGramGift]? {
+        guard self.owner == accountId, let revision = self.revision else { return nil }
+        let store = VisualGramLocalAppearance.shared
+        guard store.giftDisplayRevision == revision else { return nil }
+        let value = store.appearance(accountId: accountId)
+        guard value.enabled, store.giftDisplayRevision == revision else { return nil }
+        let id = peerId.toInt64()
+        return (self.offsets[id] ?? []).compactMap { index in
+            guard value.gifts.indices.contains(index), value.gifts[index].counterpartyId == id else { return nil }
+            return value.gifts[index]
+        }
+    }
+}
+
+public func visualGramChatGiftMessages(accountPeerId ownId: EnginePeer.Id, peer: EnginePeer, accountPeer: EnginePeer?, fromTimestamp: Int32?, throughTimestamp: Int32?, previewIndex: VisualGramChatPreviewIndex? = nil) -> [EngineMessage] {
     let peerId = peer.id
-    guard peerId.namespace == Namespaces.Peer.CloudUser else { return [] }
-    let localGifts = VisualGramLocalAppearance.shared.chatGifts(accountId: ownId, peerId: peerId)
+    guard VisualGramChecklist.supported(peerId) else { return [] }
+    let appearance = VisualGramLocalAppearance.shared.appearance(accountId: ownId)
+    let checklistData = appearance.enabled ? appearance.premiumChecklists?[String(peerId.toInt64())] : nil
+    if peerId.namespace != Namespaces.Peer.CloudUser && checklistData == nil { return [] }
+    let indexed = previewIndex?.gifts(accountId: ownId, peerId: peerId)
+    let localGifts = VisualGramLocalAppearance.shared.chatGifts(accountId: ownId, peerId: peerId, indexedGifts: indexed)
     var result: [EngineMessage] = []
     var peers = SimpleDictionary<PeerId, Peer>()
     let chatPeer = peer._asPeer()
@@ -46,14 +104,34 @@ public func visualGramChatGiftMessages(accountPeerId ownId: EnginePeer.Id, peer:
         return (fromTimestamp.map { date >= $0 } ?? true) && (throughTimestamp.map { date <= $0 } ?? true)
     }
 
-    func appendMessage(identifier: String, date: Int32, version: UInt32, incoming: Bool, author: Peer?, action: TelegramMediaActionType? = nil, attributes: [MessageAttribute] = [], text: String = "", messageId: Int32? = nil) {
+    func appendMessage(identifier: String, date: Int32, version: UInt32, incoming: Bool, author: Peer?, action: TelegramMediaActionType? = nil, attributes: [MessageAttribute] = [], text: String = "", messageId: Int32? = nil, checklist: TelegramMediaTodo? = nil) {
         let hash = VisualGramLocalAppearance.chatGiftHash(identifier)
-        let media: [Media] = action.map { [TelegramMediaAction(action: $0)] } ?? []
+        var media: [Media] = action.map { [TelegramMediaAction(action: $0)] } ?? []
+        if let checklist { media.append(checklist) }
         let message = Message(stableId: UInt32.max - 10000 - (hash % 100_000_000), stableVersion: version, id: MessageId(peerId: peerId, namespace: Int32.max - 42, id: messageId ?? (-Int32(hash & 0x3fffffff) - 1)), globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: nil, timestamp: date, flags: incoming ? [.Incoming] : [], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: author, text: text, attributes: attributes, media: media, peers: peers, associatedMessages: SimpleDictionary<MessageId, Message>(), associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
         result.append(EngineMessage(message))
     }
 
-    for local in localGifts where includesDate(local.date) {
+    if let checklistData, let lists = VisualGramChecklist.decode(checklistData) {
+        for list in lists where includesDate(list.date) {
+            appendMessage(identifier: "checklist:\(list.id)", date: list.date, version: list.version,
+                          incoming: false, author: ownPeer, messageId: list.id, checklist: list.media(author: ownId))
+        }
+    }
+    guard peerId.namespace == Namespaces.Peer.CloudUser else { return result }
+
+    // Only build message media for the latest visible second in a preview.
+    // Keep every tie for the existing MessageIndex comparator.
+    var latest: Int32?
+    if previewIndex != nil {
+        for local in localGifts where includesDate(local.date) && (latest.map { local.date > $0 } ?? true) {
+            let sender = local.direction == .received ? peerId : ownId
+            if !hidden.contains(VisualGramLocalAppearance.chatGiftVisibilityKey(local, sender: sender.toInt64())) {
+                latest = local.date
+            }
+        }
+    }
+    for local in localGifts where includesDate(local.date) && (previewIndex == nil || latest == local.date) {
         let sender = local.direction == .received ? peerId : ownId
         guard !hidden.contains(VisualGramLocalAppearance.chatGiftVisibilityKey(local, sender: sender.toInt64())) else { continue }
         var version = UInt32(bitPattern: local.date)
@@ -78,7 +156,6 @@ public func visualGramChatGiftMessages(accountPeerId ownId: EnginePeer.Id, peer:
         let attributes: [MessageAttribute] = (local.purchaseStars ?? local.purchaseGrams).map { _ in [VisualGramGiftPurchaseAttribute(stars: local.purchaseStars ?? 0, grams: local.purchaseGrams)] } ?? []
         appendMessage(identifier: local.identifier, date: local.date, version: version, incoming: incoming, author: purchaseAuthor ?? (incoming ? chatPeer : ownPeer), action: action, attributes: attributes)
     }
-    let appearance = VisualGramLocalAppearance.shared.appearance(accountId: ownId)
     if appearance.enabled {
         for transfer in appearance.gramHistory ?? [] where transfer.kind == .transfer && transfer.peerId == peerId.toInt64() && includesDate(transfer.date) {
             guard transfer.amount != 0, transfer.amount != Int64.min, !hidden.contains(transfer.id) else { continue }
@@ -86,8 +163,7 @@ public func visualGramChatGiftMessages(accountPeerId ownId: EnginePeer.Id, peer:
             appendMessage(identifier: transfer.id, date: transfer.date, version: 0, incoming: incoming, author: incoming ? chatPeer : ownPeer, action: .gramTransfer(amount: abs(transfer.amount), peerAddress: VisualGramLocalAppearance.visualWalletAddress(peerId: chatPeer.id), transactionId: transfer.id, comment: transfer.comment, commentEncrypted: false, onrampProviderName: nil))
         }
         for message in appearance.paidChatMessages?[String(peerId.toInt64())] ?? [] where includesDate(message.date) && !hidden.contains(message.id) {
-            let attributes = TextEntitiesMessageAttribute(entities: message.entities)
-            appendMessage(identifier: message.id, date: message.date, version: 0, incoming: false, author: ownPeer, attributes: [attributes], text: message.text, messageId: message.messageId)
+            appendMessage(identifier: message.id, date: message.date, version: 0, incoming: false, author: ownPeer, attributes: message.chatAttributes, text: message.text, messageId: message.messageId)
         }
     }
     if peerId != ownId {

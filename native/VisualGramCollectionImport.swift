@@ -11,6 +11,8 @@ public enum VisualGramCollectionImport {
         public let gift: StarGift
         public let date: Int32
         public let sourceKey: String
+        // Set only by the read-only loader for this signed-in user's own displayed gifts.
+        public fileprivate(set) var ownedKey: String?
         public init(gift: StarGift, date: Int32, sourceKey: String) {
             self.gift = gift
             self.date = date
@@ -83,7 +85,11 @@ public enum VisualGramCollectionImport {
                                 case let .slug(slug): identity = slug.lowercased()
                                 case nil: identity = "\(peerId.toInt64()):\(offset):\(index):\(parsed.date)"
                                 }
-                                return Item(gift: parsed.gift, date: parsed.date, sourceKey: identity)
+                                var item = Item(gift: parsed.gift, date: parsed.date, sourceKey: identity)
+                                if account.peerId == peerId, !parsed.isRefunded {
+                                    item.ownedKey = VisualGramLocalAppearance.telegramGiftKey(parsed, owner: peerId)
+                                }
+                                return item
                             }
                             return (items, data.nextOffset, invalid ? -1 : data.gifts.count)
                         }

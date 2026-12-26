@@ -67,7 +67,7 @@ swift_library(
     # The synchronous local transaction must finish AFTER callbacks are installed.
     replace(options, '                    let proceed: (Bool) -> Void = { waitForTopUp in\n', '''                    if VisualGramLocalAppearance.isLocalReference(reference) {
                         guard let mainController else { return }
-                        guard VisualGramLocalAppearance.shared.transferLocalGift(accountId: context.account.peerId, reference: reference, recipientPeerId: peer.id, now: Int32(clamping: Int64(Date().timeIntervalSince1970))) else {
+                        guard VisualGramLocalAppearance.shared.transferLocalGift(accountId: context.account.peerId, reference: reference, recipientPeerId: peer.id, now: context.account.network.getApproximateRemoteTimestamp()) else {
                             dismissAlertImpl?()
                             mainController.present(textAlertController(context: context, title: nil, text: presentationData.strings.Gift_Send_ErrorUnknown, actions: [TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {})]), in: .window(.root))
                             return
@@ -165,7 +165,7 @@ ORDINARY_BUY = r'''
             self.state?.updated()
             let commit: (StarGiftUpgradePreview?) -> Void = { [weak self, weak controller] preview in
                 guard let self, let controller else { return }
-                let result = VisualGramLocalAppearance.shared.buyLocalOrdinaryGift(accountId: context.account.peerId, recipientPeerId: component.peerId, gift: gift, text: text, includeUpgrade: upgrade, preview: preview, hasPremium: context.isPremium, now: Int32(clamping: Int64(Date().timeIntervalSince1970)))
+                let result = VisualGramLocalAppearance.shared.buyLocalOrdinaryGift(accountId: context.account.peerId, recipientPeerId: component.peerId, gift: gift, text: text, includeUpgrade: upgrade, preview: preview, hasPremium: context.isPremium, now: context.account.network.getApproximateRemoteTimestamp())
                 self.inProgress = false
                 self.state?.updated()
                 if result == .success {

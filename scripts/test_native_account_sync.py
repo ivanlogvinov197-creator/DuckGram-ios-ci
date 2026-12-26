@@ -1,6 +1,6 @@
 # Compile URL proof extraction and verify per-account lifecycle wiring on macOS.
 from pathlib import Path
-import subprocess,tempfile,sys
+import re,subprocess,tempfile,sys
 ROOT=Path(__file__).resolve().parents[1]
 
 def identity_source():
@@ -36,9 +36,44 @@ assert(VisualGramWebAppProof.extract(from:"https://pay.duckgram.shop/sync-auth#t
 print("PASS Telegram-signed Mini App proof URL decoding, duplicate fields, origin and size guards")
 '''
 
+def verify_service_routes(root):
+    # Check the actual Swift files copied by the patch chain. A fallback to
+    # a literal IP in a generated file can outlive an otherwise clean migration.
+    core = Path(root) / 'submodules/TelegramCore/Sources'
+    ui = Path(root) / 'submodules/TelegramUI/Sources'
+    activation, cloud, account, updates = [
+        (folder / ('VisualGram' + name + '.swift')).read_text(encoding='utf8')
+        for folder, name in ((core, 'Activation'), (core, 'CloudSync'),
+                             (ui, 'AccountSync'), (ui, 'UpdatePolicy'))
+    ]
+    host = 'pay.duckgram.shop'
+    assert f'static let endpoint = URL(string: "https://{host}")!' in activation
+    assert 'URLRequest(url:Self.endpoint.appendingPathComponent(path))' in activation
+    assert 'self.post("v1/challenge"' in activation and 'self.post("v1/session"' in activation
+    assert 'self.post(String(path.dropFirst())' in activation
+    assert 'VisualGramActivation.shared.cloudRequest("/v2/cloud/account/" + path' in cloud
+    assert f'components.host?.lowercased() == "{host}"' in account and 'components.path == "/sync-auth"' in account
+    assert f'"https://{host}/ios-releases/"' in updates
+    assert 'willPerformHTTPRedirection' in activation and 'completionHandler(nil)' in activation
+    for text in (activation, cloud, account, updates):
+        assert not re.search(r'https?://(?:\d{1,3}\.){3}\d{1,3}\b', text)
+        assert 'URLCredential(trust:' not in text and 'SecTrustSetExceptions' not in text
+    print('PASS HTTPS domain for activation, account sync, Mini App and updates in generated sources')
+
 def verify(root):
+    root=Path(root)
+    verify_service_routes(root)
     history=(Path(root)/'submodules/TelegramUI/Sources/ChatHistoryListNode.swift').read_text(encoding='utf-8')
-    assert 'historyViewUpdate = combineLatest(visualGramServerHistory, VisualGramLocalAppearance.shared.changes)' in history
+    assert 'historyViewUpdate = combineLatest(visualGramServerHistory, VisualGramLocalAppearance.shared.changes, visualEmojiHistory.changes)' in history
+    assert 'let visualEmojiHistory = VisualGramEmojiHistory()' in history
+    assert 'visualEmojiHistory: visualEmojiHistory,' in history
+    ui = root / 'submodules/TelegramUI'
+    shortcuts = (ui/'Sources/CommandChatInputContextPanelNode.swift').read_text(encoding='utf8')
+    assert shortcuts.index('if shortcutId < 0 {') < shortcuts.index('interfaceInteraction.sendShortcut(shortcutId)')
+    assert 'state.replacingFlatRange(command, with: draft.text)' in shortcuts
+    assert 'VisualGramLocalAppearance.shared.visualShortcutSignal(' in (ui/'Sources/ChatInterfaceStateContextQueries.swift').read_text(encoding='utf8')
+    archive = (root/'submodules/SettingsUI/Sources/ArchiveSettingsController.swift').read_text(encoding='utf8')
+    assert archive.index('$0.archiveIncoming = value') < archive.index('updateAccountAutoArchiveChats(value: value)')
     account=(Path(root)/'submodules/TelegramUI/Sources/AccountContext.swift').read_text(encoding='utf-8')
     for token in ['private var visualGramAccountSync: VisualGramAccountSync?', 'self.visualGramAccountSync = VisualGramAccountSync(context: self)', 'self.visualGramAccountSync?.stop()']:
         assert account.count(token)==1, token

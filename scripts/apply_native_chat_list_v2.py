@@ -10,6 +10,7 @@ def apply_chat_list_v2(root):
             |> mapToSignal { _ -> Signal<[EnginePeer.Id: VisualGramChatListPreview], NoError> in
                 let ids = visualGramChatPreviewPeerIds(accountId: accountPeerId)
                 guard !ids.isEmpty else { return .single([:]) }
+                let previewIndex = VisualGramChatPreviewIndex(accountId: accountPeerId)
                 return context.engine.data.subscribe(
                     EngineDataMap(ids.map(TelegramEngine.EngineData.Item.Peer.Peer.init)),
                     EngineDataMap(ids.map(TelegramEngine.EngineData.Item.Messages.ChatListIndex.init)),
@@ -21,12 +22,12 @@ def apply_chat_list_v2(root):
                     TelegramEngine.EngineData.Item.NotificationSettings.Global()
                 )
                 |> map { peers, indices, groups, accountPeer, readCounters, notificationSettings, presences, globalSettings in
-                    let now = Int32(clamping: Int64(Date().timeIntervalSince1970))
+                    let now = max(Int32(clamping: Int64(Date().timeIntervalSince1970)), context.account.network.getApproximateRemoteTimestamp())
                     var result: [EnginePeer.Id: VisualGramChatListPreview] = [:]
                     for (id, peer) in peers {
                         guard let peer, let message = visualGramChatGiftMessages(
                             accountPeerId: accountPeerId, peer: peer, accountPeer: accountPeer,
-                            fromTimestamp: nil, throughTimestamp: now
+                            fromTimestamp: nil, throughTimestamp: now, previewIndex: previewIndex
                         ).max(by: { $0.index < $1.index }) else { continue }
                         // These rows can represent a remote chat outside the Postbox
                         // window. Keep its actual unread and notification state.

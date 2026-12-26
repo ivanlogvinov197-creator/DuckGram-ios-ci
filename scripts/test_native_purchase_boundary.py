@@ -82,10 +82,81 @@ def check_native_transfers(root):
     print('PASS one-tap GRAM peer transfers, address preview and local submission boundary')
 
 
+def check_gift_actions(root):
+    core = (root / 'submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift').read_text(encoding='utf-8')
+    view = (root / 'submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewScreen.swift').read_text(encoding='utf-8')
+    # Both the profile context and standalone payment API must intercept
+    # synthetic references before touching counts, Telegram state or payment.
+    for name, local_call in [('deleteStarGift', 'deleteLocalOrdinaryGift'), ('transferStarGift', 'transferLocalGift')]:
+        endpoint = core.split('func _internal_' + name + '(', 1)[1].split('\n}', 1)[0]
+        guard, remote = endpoint.split('\n    }', 1)
+        assert 'if VisualGramLocalAppearance.isLocalReference(reference)' in guard
+        assert local_call + '(' in guard and 'return ' in guard and '.request(' not in guard
+        assert 'account.postbox.transaction' in remote
+        context = core.split('public func ' + name + '(', 1)[1].split('self.impl.with', 1)[0]
+        assert 'if VisualGramLocalAppearance.isLocalReference(reference)' in context
+        assert 'return _internal_transferStarGift(' in context or ('deleteLocalOrdinaryGift(' in context and 'return\n' in context)
+    assert 'guard !VisualGramLocalAppearance.isLocalReference(self) else { return nil }' in core
+    removal = view.split('func deleteGift() {', 1)[1].split('private func resolveVisualGramReference()', 1)[0]
+    for guard in ['!controller.visualGramPreview', 'self.subject == originalSubject', 'self.isVisualGramGift == isLocal',
+                  'VisualGramLocalAppearance.isLocalReference(reference) == isLocal', 'self.visualGramReference == reference']:
+        assert guard in removal, guard
+    local, remote = removal.split('} else if let controller, let deleteGift = controller.deleteGift {')
+    assert 'if isLocal {' in local and 'deleteLocalOrdinaryGift(' in local and 'expectedIdentifier: localIdentifier' in local
+    assert 'deleteStarGift(' not in local and 'deleteGift(reference)' not in local
+    assert 'deleteGift(reference)' in remote and 'engine.payments.deleteStarGift(' in remote
+    resolution = view.split('private func resolveVisualGramReference()', 1)[1].split('fileprivate var visualGramCanTransfer', 1)[0]
+    assert 'case let .profileGift(owner, item):' in resolution and 'id.peerId == owner' in resolution
+    assert 'localReference(slug:' not in resolution.split('case let .uniqueGift(gift, _):', 1)[0]
+    transfer = view.split('func transferGift() {', 1)[1].split('func resellGift(', 1)[0]
+    picker = transfer.split('controller.push(picker)', 1)[0]
+    assert 'self.visualGramReference == reference' in picker and 'transferLocalGift(' in picker
+    assert '.transferStarGift(' not in picker and '.transferWalletGift(' not in picker
+    print('PASS local card actions, real reference isolation and profile/engine guards')
+
+
+def assert_telegram_copy_boundary(browser, management, loader):
+    # This page must never acquire a live subject, an engine gift context or a
+    # Telegram write capability. The only network operation here is fetching originals.
+    action = management.split("    func applyTelegramGifts(", 1)[1].split("    static func readPublicGiftOrder(", 1)[0]
+    read = loader.split("    public static func load(", 1)[1].split("public extension VisualGramLocalAppearance", 1)[0]
+    assert "self.updateValues(" in action and "sent.displayGift(" in action
+    assert "account.peerId == peerId, !parsed.isRefunded" in read
+    assert re.findall(r"Api\.functions\.[\w.]+", read) == ["Api.functions.payments.getSavedStarGifts"]
+    assert read.count(".network.request(") == 1
+    assert "if self.telegram { self.confirmVisibility(); return }" in browser
+    assert "if fromTelegram { self.confirmCopy(ids, peer: peer) }" in browser
+    assert "self.telegram && !self.selecting" in browser
+    assert "var canSwipe: Bool { !self.telegram" in browser and "var canReorder: Bool { !self.telegram" in browser
+    assert "applyTelegramGifts(" in browser and "self.target == self.account" in browser
+    for forbidden in (".engine.", ".payments.", "Api.", ".network.", ".postbox.", "GiftViewScreen(",
+                      "StarGiftReference", "deleteStarGift(", "transferStarGift(", "transferWalletGift(",
+                      "convertStarGift(", "updateStarGift", "saveStarGift(", "ProfileGiftsContext("):
+        assert forbidden not in action and forbidden not in browser, forbidden
+
+
+def check_telegram_copies(root):
+    core = root / "submodules/TelegramCore/Sources"
+    ui = root / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources"
+    browser = (ui / "VisualGramGiftBrowser.swift").read_text(encoding="utf-8")
+    management = (core / "VisualGramGiftManagement.swift").read_text(encoding="utf-8")
+    loader = (core / "VisualGramCollectionImport.swift").read_text(encoding="utf-8")
+    assert_telegram_copy_boundary(browser, management, loader)
+    for mutation in ["deleteStarGift(", "transferStarGift(", "updateStarGiftSavedToProfile("]:
+        try:
+            assert_telegram_copy_boundary(browser + mutation, management, loader)
+        except AssertionError:
+            continue
+        raise AssertionError("Unsafe gift call passed the check: " + mutation)
+    print("PASS Telegram originals: read-only API, local-only controls and blocked write mutations")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('source', type=Path)
     args = parser.parse_args()
+    check_gift_actions(args.source)
+    check_telegram_copies(args.source)
     check_native_transfers(args.source)
     path = args.source / 'submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftViewBuyGift.swift'
     source = path.read_text(encoding='utf-8')

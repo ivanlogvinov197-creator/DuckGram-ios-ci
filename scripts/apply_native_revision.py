@@ -31,9 +31,11 @@ def apply_revision(root):
                             } else { titleStatusIcon = .none }
                         }
                         if titleStatusIcon != .none, titleCredibilityIcon == .premium { titleCredibilityIcon = .none }
-                        if let verification = local.verification {
-                            titleVerifiedIcon = .emojiStatus(PeerEmojiStatus(content: .emoji(fileId: verification.iconFileId), expirationDate: nil))
-                        }
+                    }
+                    if let peer = peerView.peer, peer.id == peerView.peerId, peer.id != component.context.account.peerId,
+                       !(customTitle != nil && hidePeerStatus), (peerView.cachedData as? CachedUserData)?.peerStatusSettings?.contains(.spam) != true,
+                       let verification = local.displayVerification(for: EnginePeer(peer)) {
+                        titleVerifiedIcon = .emojiStatus(PeerEmojiStatus(content: .emoji(fileId: verification.iconFileId), expirationDate: nil))
                     }
                     if peerView.peerId.namespace == Namespaces.Peer.SecretChat {
 ''')

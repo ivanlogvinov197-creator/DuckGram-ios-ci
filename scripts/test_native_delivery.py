@@ -77,6 +77,31 @@ CHECKS = r'''
 let store = VisualGramLocalAppearance()
 let own = EnginePeer.Id(10), other = EnginePeer.Id(20), secondAccount = EnginePeer.Id(30)
 let ordinary = StarGift.generic(.init(id: 42, title: "Bear", availability: nil, releasedBy: nil))
+do {
+    let series = VisualGramLocalAppearance()
+    let gifts = (0 ..< 3).map { _ in VisualGramGift(gift: ordinary, counterpartyId: 20, direction: .sent, date: 99, text: "A") }
+    func start(_ first: Int32?, _ gap: Int) -> String? {
+        series.startOrdinarySeries(accountId: own, targetPeerId: own, gifts: gifts, firstDelivery: first, interval: gap, now: 100)
+    }
+    assert(start(nil, 0) == nil && start(nil, Int.max) == nil && start(Int32.max - 1, 1) == nil)
+    assert(series.pendingScheduledGifts.isEmpty && series.appearance(accountId: own).gifts.isEmpty)
+    let id = start(nil, 1)!
+    assert(series.appearance(accountId: other).gifts.map { $0.date } == [99])
+    assert(series.pendingScheduledGifts.map { $0.deliveryDate } == [101, 102])
+    let resumed = VisualGramLocalAppearance()
+    resumed.values = try! JSONDecoder().decode([String: VisualGramAppearance].self, from: JSONEncoder().encode(series.values))
+    assert(resumed.deliverAllScheduledGifts(now: 101).count == 1)
+    assert(!resumed.stopOrdinarySeries(accountId: other, targetPeerId: own, seriesId: id))
+    assert(resumed.stopOrdinarySeries(accountId: own, targetPeerId: own, seriesId: id))
+    assert(resumed.deliverAllScheduledGifts(now: 110).isEmpty)
+    assert(resumed.appearance(accountId: other).gifts.map { $0.date } == [99, 101])
+    let timed = VisualGramLocalAppearance()
+    assert(timed.startOrdinarySeries(accountId: own, targetPeerId: own, gifts: gifts, firstDelivery: 200, interval: 15, now: 100) != nil)
+    assert(timed.appearance(accountId: other).gifts.isEmpty)
+    assert(timed.deliverAllScheduledGifts(now: 231).map { $0.deliveryDate } == [200, 215, 230])
+    assert(timed.deliverAllScheduledGifts(now: 232).isEmpty)
+    print("PASS series: immediate, delayed, restart, stop, isolation and overflow")
+}
 let gift = VisualGramGift(gift: ordinary, counterpartyId: 20, direction: .sent, date: 5, text: "")
 store.scheduleGift(accountId: own, targetPeerId: own, gift: gift, deliveryDate: 100)
 assert(store.appearance(accountId: own).gifts.isEmpty, "scheduled card leaked before delivery")
@@ -286,10 +311,48 @@ print("PASS: public gift collection pagination, validation, stable order, duplic
 '''
 
 
+def preview_index_checks():
+    chat = (Path(__file__).resolve().parent.parent / "native/VisualGramChatGifts.swift").read_text(encoding="utf8")
+    index = chat[chat.index("public final class VisualGramChatPreviewIndex"):chat.index("public func visualGramChatGiftMessages(")]
+    return r'''
+extension VisualGramLocalAppearance {
+    static let shared = VisualGramLocalAppearance()
+    func advanceRevision() { self.revisionValue &+= 1 }
+}
+''' + index + r'''
+func checkPreviewIndex() {
+    let store = VisualGramLocalAppearance.shared
+    var value = VisualGramAppearance()
+    value.enabled = true
+    for i in 0 ..< 5000 {
+        var copy = gift
+        copy.localIdentifier = String(i)
+        copy.counterpartyId = i % 5 == 0 ? nil : Int64(20 + i % 64)
+        value.gifts.append(copy)
+    }
+    store.values["10"] = value
+    let index = VisualGramChatPreviewIndex(accountId: own)
+    for id in 20 ..< 84 {
+        let peer = EnginePeer.Id(Int64(id))
+        let expected = store.chatGifts(accountId: own, peerId: peer)
+        let candidates = index.gifts(accountId: own, peerId: peer)
+        assert(candidates != nil)
+        assert(expected == store.chatGifts(accountId: own, peerId: peer, indexedGifts: candidates))
+    }
+    assert(index.gifts(accountId: other, peerId: own) == nil)
+    store.values["10"]?.gifts.removeAll()
+    store.advanceRevision()
+    assert(index.gifts(accountId: own, peerId: other) == nil)
+    print("PASS preview index: 5000 gifts, 64 peers, no crossing accounts or stale offsets")
+}
+checkPreviewIndex()
+'''
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="visualgram-delivery-") as folder:
         swift = Path(folder) / "DeliveryTests.swift"
         executable = Path(folder) / "delivery-tests"
-        swift.write_text(source(), encoding="utf-8")
+        swift.write_text(source() + preview_index_checks(), encoding="utf-8")
         subprocess.run(["xcrun", "swiftc", str(swift), "-o", str(executable)], check=True)
         subprocess.run([str(executable)], check=True)

@@ -7,12 +7,24 @@ struct VisualGramPaidChatMessage: Codable, Equatable {
     let date: Int32
     let text: String
     let entities: [MessageTextEntity]
+    // Older records did not store the fee. Never infer it from today's chat settings.
+    let price: Int64?
 }
 
 public enum VisualGramStarsSpendResult: Equatable {
     case saved
     case insufficientBalance
     case unavailable
+}
+
+extension VisualGramPaidChatMessage {
+    var chatAttributes: [MessageAttribute] {
+        var attributes: [MessageAttribute] = [TextEntitiesMessageAttribute(entities: self.entities)]
+        if let price = self.price, price > 0 {
+            attributes.append(PaidStarsMessageAttribute(stars: StarsAmount(value: price, nanos: 0), postponeSending: false))
+        }
+        return attributes
+    }
 }
 
 public extension VisualGramLocalAppearance {
@@ -40,7 +52,7 @@ public extension VisualGramLocalAppearance {
             // Keep these IDs below the existing synthetic gift and GRAM range.
             guard firstId + Int64(messages.count) <= -(1 << 30) else { return false }
             let stored = messages.enumerated().map { index, message in
-                VisualGramPaidChatMessage(id: UUID().uuidString, messageId: Int32(firstId + Int64(index)), date: now, text: message.text, entities: message.entities)
+                VisualGramPaidChatMessage(id: UUID().uuidString, messageId: Int32(firstId + Int64(index)), date: now, text: message.text, entities: message.entities, price: price)
             }
             chats[key, default: []].append(contentsOf: stored)
             profile.paidChatMessages = chats

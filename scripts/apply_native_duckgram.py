@@ -1,4 +1,7 @@
 """DuckGram wallet, activation, collectible links and upgrade fixes."""
+import json
+from pathlib import Path
+import shutil
 from prepare_native import replace
 
 
@@ -97,87 +100,56 @@ def apply_duckgram(root):
                 applicationString = "\\(appName) \\(appVersion)"
 ''')
 
+    native = Path(__file__).resolve().parents[1] / "native"
+    for name in ("VisualGramUpdatePolicy.swift", "VisualGramUpdateScreen.swift"):
+        shutil.copyfile(native / name, ui / "Sources" / name)
+    # Keep the update badge faithful to the same multicolour DuckGram icon.
+    artwork = ui / "Images.xcassets/DuckGramUpdate.imageset"
+    artwork.mkdir()
+    shutil.copyfile(native / "VisualGramLogo.svg", artwork / "DuckGramUpdate.svg")
+    (artwork / "Contents.json").write_text(json.dumps({
+        "images": [{"filename": "DuckGramUpdate.svg", "idiom": "universal"}],
+        "info": {"author": "xcode", "version": 1},
+        "properties": {"preserves-vector-representation": True, "template-rendering-intent": "original"},
+    }), encoding="utf-8")
     root_controller = ui / 'Sources/TelegramRootController.swift'
-    replace(root_controller, 'import TelegramPresentationData\n', 'import TelegramPresentationData\nimport TooltipUI\n')
     replace(root_controller, '    private var visualGramChatsTaps = VisualGramTabTapCounter()\n', '''    private var visualGramChatsTaps = VisualGramTabTapCounter()
-    // Preserve the one-time flag for users who already saw the welcome prompt.
-    private static let duckGramMenuTipSeenKey = "DuckGram.didShowWelcome.v1"
-    private weak var duckGramMenuTip: TooltipScreen?
-    private var duckGramWelcomePresented = false
+    // One shared completion per installation. Do not key this to an account or build number.
+    private static let duckGramMenuTipSeenKey = "DuckGram.didShowWelcome.v2"
+    private weak var duckGramMenuTip: DuckGramMenuTutorial?
+    private var duckGramRetryPending = false
+    private var duckGramOpeningMenu = false
+    private var duckGramTutorialDisposable: Disposable?
 ''')
-    replace(root_controller, '    override public func containerLayoutUpdated(', r'''    override public func viewDidAppear(_ animated: Bool) {
+    replace(root_controller, '    override public func containerLayoutUpdated(', '''    override public func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         VisualGramActivation.shared.start(vendorIdentifier: UIDevice.current.identifierForVendor?.uuidString, isForeground: UIApplication.shared.applicationState != .background, activeNotification: UIApplication.didBecomeActiveNotification, backgroundNotification: UIApplication.didEnterBackgroundNotification)
-        Queue.mainQueue().async { [weak self] in
-            self?.presentDuckGramMenuTip()
+        DuckGramUpdateCoordinator.shared.attach(to: self.view.window, presentation: self.presentationData)
+        guard !UserDefaults.standard.bool(forKey: Self.duckGramMenuTipSeenKey) else { return }
+        if self.duckGramTutorialDisposable == nil {
+            self.duckGramTutorialDisposable = (combineLatest(self.viewControllersSignal, self.context.sharedContext.applicationBindings.applicationIsActive)
+            |> deliverOnMainQueue).start(next: { [weak self] _, active in
+                if active { self?.presentDuckGramMenuTip() }
+            })
         }
-    }
-
-    private func presentDuckGramMenuTip() {
-        let defaults = UserDefaults.standard
-        // Opening the menu is the only event which completes this tutorial.
-        guard !defaults.bool(forKey: Self.duckGramMenuTipSeenKey),
-              !self.duckGramWelcomePresented, self.duckGramMenuTip == nil,
-              self.presentedViewController == nil,
-              UIApplication.shared.applicationState != .background,
-              let tabs = self.rootTabController, self.topViewController === tabs,
-              tabs.viewIfLoaded?.window != nil, let chats = self.chatListController,
-              let frame = tabs.frameForControllerTab(controller: chats), !frame.isEmpty else { return }
-        if !defaults.bool(forKey: "DuckGram.welcome.v2") {
-            self.duckGramWelcomePresented = true
-            let theme = AlertControllerTheme(presentationData: self.presentationData)
-            let welcomeText = NSMutableAttributedString(string: "Нажми «Чаты» 3 раза подряд.", font: Font.semibold(18), textColor: theme.accentColor)
-            welcomeText.append(NSAttributedString(string: "\n\nТак открывается меню DuckGram: подарки, профиль и балансы.\n\nВ меню: «Получить пробный доступ». Оформление синхронизируется автоматически.\nВладелец — @litlduck.", font: Font.regular(15), textColor: theme.primaryColor))
-            var dismissWelcome: (() -> Void)?
-            let welcome = textAlertController(theme: theme,
-                title: NSAttributedString(string: "DuckGram · быстрый старт", font: Font.semibold(20), textColor: theme.primaryColor),
-                text: welcomeText,
-                actions: [TextAlertAction(type: .defaultAction, title: "Показать, где меню", action: {
-                    dismissWelcome?()
-                })], dismissOnOutsideTap: false)
-            let readyAt = CACurrentMediaTime() + 3.0
-            dismissWelcome = { [weak self, weak welcomeController = welcome] in
-                guard CACurrentMediaTime() >= readyAt else { return }
-                defaults.set(true, forKey: "DuckGram.welcome.v2")
-                welcomeController?.dismissAnimated()
-                Queue.mainQueue().after(0.35) { [weak self] in
-                    self?.duckGramWelcomePresented = false
-                    self?.presentDuckGramMenuTip()
-                }
-            }
-            welcome.view.isUserInteractionEnabled = false
-
-            tabs.present(welcome, in: .window(.root))
-            Queue.mainQueue().after(3.0) { [weak welcomeController = welcome] in
-                welcomeController?.view.isUserInteractionEnabled = true
-            }
-            return
-        }
-        let anchor = CGRect(x: frame.midX, y: frame.minY - 8.0, width: 0.0, height: 0.0)
-        let chatsTitle = self.presentationData.strings.DialogList_Title
-        let tip = TooltipScreen(
-            account: self.context.account,
-            sharedContext: self.context.sharedContext,
-            text: .plain(text: "Меню DuckGram здесь ↓\nБыстро нажми «\(chatsTitle)» 3 раза подряд."),
-            location: .point(anchor, .bottom),
-            displayDuration: .custom(60.0),
-            shouldDismissOnTouch: { point, bubble in
-                if frame.contains(point) { return .ignore }
-                return .dismiss(consume: bubble.contains(point))
-            }
-        )
-        self.duckGramMenuTip = tip
-        tabs.present(tip, in: .current)
+        Queue.mainQueue().async { [weak self] in self?.presentDuckGramMenuTip() }
     }
 
     override public func containerLayoutUpdated(''')
-    replace(root_controller, '            self.pushViewController(visualGramAppearanceController(context: self.context))\n', '''            if !UserDefaults.standard.bool(forKey: Self.duckGramMenuTipSeenKey) {
-
-            }
-            UserDefaults.standard.set(true, forKey: Self.duckGramMenuTipSeenKey)
-            self.duckGramMenuTip?.dismiss()
+    replace(root_controller, '        self.applicationInFocusDisposable?.dispose()\n',
+            '        self.duckGramTutorialDisposable?.dispose()\n        self.applicationInFocusDisposable?.dispose()\n')
+    replace(root_controller, '                strongSelf.presentationData = presentationData\n',
+            '                strongSelf.presentationData = presentationData\n                strongSelf.duckGramMenuTip?.update(presentationData)\n                DuckGramUpdateCoordinator.shared.updateTheme(presentationData)\n')
+    replace(root_controller, '        super.containerLayoutUpdated(layout, transition: transition)\n    }\n',
+            '        super.containerLayoutUpdated(layout, transition: transition)\n        self.duckGramMenuTip?.setNeedsLayout()\n    }\n\n')
+    replace(root_controller, '            return self.context.getAppConfigValue("ios_killswitch_disable_tab_swipe") != nil',
+            '            return self.duckGramMenuTip != nil || self.context.getAppConfigValue("ios_killswitch_disable_tab_swipe") != nil')
+    replace(root_controller, '''            guard self.visualGramChatsTaps.tap(now: ProcessInfo.processInfo.systemUptime) else { return false }
             self.pushViewController(visualGramAppearanceController(context: self.context))
-''')
+            return true''', '''            return self.duckGramChatsTapped()''')
+    tutorial = Path(__file__).resolve().parents[1] / "native/VisualGramMenuTutorial.swift"
+    with root_controller.open('a', encoding='utf-8') as output:
+        output.write('\n' + tutorial.read_text(encoding='utf-8'))
 
     account = sub / 'AccountContext/Sources/AccountContext.swift'
     replace(account, '        case gift(StarGift.UniqueGift)\n        case invalidSlug', '        case gift(StarGift.UniqueGift)\n        case duckGramGift(EnginePeer.Id, ProfileGiftsContext.State.StarGift)\n        case invalidSlug')
@@ -220,11 +192,6 @@ public func duckGramUpgradeAttributes(account: Account, giftId: Int64) -> Signal
               current.contains(where: { $0.attributeType == .pattern }) else { return previous }
         return current
     })
-}
-
-public func duckGramPublicGiftSlug(title: String, number: Int32) -> String {
-    let stem = title.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
-    return stem + "-" + String(number)
 }
 
 public func duckGramUpgradePreview(account: Account, giftId: Int64) -> Signal<StarGiftUpgradePreview?, NoError> {
@@ -370,8 +337,9 @@ public func duckGramCraftMetadata(account: Account, gift: StarGift.UniqueGift) -
                 let buttonTitle = !state.isVisualGramGift && subject.arguments?.upgradeStars != nil ? strings.Gift_Upgrade_Confirm : upgradeString''', 1)
     start = text.index('        func openMore() {')
     before, menu = text[:start], text[start:]
+    assert menu.count('            let link = "https://t.me/nft/\\(gift.slug)"') == 1
     menu = menu.replace('            let link = "https://t.me/nft/\\(gift.slug)"', '''            let link: String? = self.isVisualGramGift
-                ? VisualGramLocalAppearance.shared.localGiftLink(accountId: context.account.peerId, reference: self.visualGramReference)
+                ? VisualGramLocalAppearance.localGiftLink(gift)
                 : "https://t.me/nft/\\(gift.slug)"''', 1)
     a = menu.index('                items.append(.action(ContextMenuActionItem(text: presentationData.strings.Gift_View_Context_CopyLink')
     b = menu.index('                items.append(.action(ContextMenuActionItem(text: presentationData.strings.Gift_View_Context_Share', a)
@@ -424,7 +392,7 @@ def apply_premium_stars(setup, options):
             let result = VisualGramLocalAppearance.shared.buyLocalPremiumGift(
                 accountId: context.account.peerId, recipientPeerId: component.peerId,
                 months: months, price: price, text: caption.string, entities: generateChatInputTextEntities(caption),
-                now: Int32(clamping: Int64(Date().timeIntervalSince1970))
+                now: context.account.network.getApproximateRemoteTimestamp()
             )
             if result == .success {
                 self.inProgress = true

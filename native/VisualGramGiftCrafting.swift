@@ -38,13 +38,18 @@ public extension VisualGramLocalAppearance {
         guard !updates.isEmpty else { return }
         self.update(accountId: accountId) { value in
             let requested = Set(updates.map { $0.0 })
+            let slugs = Set(updates.map { $0.1.slug })
             var positions: [StarGiftReference: Int] = [:]
+            var ownedBySlug: [String: Set<Int>] = [:]
             for i in value.gifts.indices {
                 let local = value.gifts[i]
-                guard local.direction == .received, local.isHistoryOnly != true, local.isCrafted != true else { continue }
+                guard local.direction == .received, local.isHistoryOnly != true else { continue }
+                if case let .unique(gift) = local.gift, slugs.contains(gift.slug) {
+                    ownedBySlug[gift.slug, default: []].insert(i)
+                }
+                guard positions.count < requested.count, local.isCrafted != true else { continue }
                 let ref = local.reference(accountId: accountId)
                 if requested.contains(ref), positions[ref] == nil { positions[ref] = i }
-                if positions.count == requested.count { break }
             }
             for (reference, gift) in updates {
                 guard let index = positions[reference],
@@ -59,7 +64,12 @@ public extension VisualGramLocalAppearance {
                 guard existing.slug == gift.slug || isLegacy else { continue }
                 // Refresh catalog metadata only. Keep local receipt, ownership, order,
                 // sale price and any separate locally configured unlock date.
-                guard !value.gifts.contains(where: { $0.identifier != value.gifts[index].identifier && $0.direction == .received && $0.isHistoryOnly != true && $0.assetIdentifier == "unique:" + gift.slug }) else { continue }
+                let identifier = value.gifts[index].identifier
+                guard ownedBySlug[gift.slug]?.contains(where: { value.gifts[$0].identifier != identifier }) != true else { continue }
+                if gift.slug != existing.slug {
+                    ownedBySlug[existing.slug]?.remove(index)
+                    ownedBySlug[gift.slug, default: []].insert(index)
+                }
                 if existing.id < 0 {
                     value.gifts[index].gift = .unique(StarGift.UniqueGift(id: existing.id, giftId: gift.giftId, title: gift.title, number: gift.number, slug: gift.slug, owner: existing.owner, attributes: gift.attributes.filter { $0.attributeType != .originalInfo }, availability: gift.availability, giftAddress: nil, resellAmounts: nil, resellForTonOnly: false, releasedBy: gift.releasedBy, valueAmount: gift.valueAmount, valueCurrency: gift.valueCurrency, valueUsdAmount: gift.valueUsdAmount, flags: gift.flags, themePeerId: gift.themePeerId, peerColor: gift.peerColor, hostPeerId: nil, minOfferStars: nil, minOfferNanotons: nil, feeBps: nil, craftChancePermille: gift.craftChancePermille))
                 } else { value.gifts[index].gift = .unique(gift) }
@@ -74,6 +84,20 @@ public extension VisualGramLocalAppearance {
                   (local.canCraftAt ?? 0) <= now, case let .unique(gift) = local.gift else { return false }
             return gift.giftId == giftId && (gift.craftChancePermille ?? 0) > 0 && !gift.flags.contains(.isBurned)
         }
+    }
+
+    // Resolve each reference to its first match in one pass, retaining the user's slot order.
+    static func craftInputPositions(accountId: EnginePeer.Id, gifts: [VisualGramGift], references: [StarGiftReference]) -> [StarGiftReference: Int] {
+        var missing = Set(references)
+        var positions: [StarGiftReference: Int] = [:]
+        for index in gifts.indices {
+            let ref = gifts[index].reference(accountId: accountId)
+            if missing.remove(ref) != nil {
+                positions[ref] = index
+                if missing.isEmpty { break }
+            }
+        }
+        return positions
     }
 
     // All validation precedes consumption. Only owned local references can enter this path.
@@ -92,10 +116,11 @@ public extension VisualGramLocalAppearance {
             guard var owner = values[key], owner.enabled else { return }
             var inputs: [VisualGramGift] = []
             var uniques: [StarGift.UniqueGift] = []
+            let positions = Self.craftInputPositions(accountId: accountId, gifts: owner.gifts, references: references)
             for reference in references {
-                guard case let .message(id) = reference, id.peerId == accountId,
-                      let local = owner.gifts.first(where: { $0.reference(accountId: accountId) == reference }),
-                      local.direction == .received, local.isHistoryOnly != true, local.isCrafted != true,
+                guard case let .message(id) = reference, id.peerId == accountId, let position = positions[reference] else { return }
+                let local = owner.gifts[position]
+                guard local.direction == .received, local.isHistoryOnly != true, local.isCrafted != true,
                       case let .unique(gift) = local.gift, !gift.flags.contains(.isBurned),
                       let chance = gift.craftChancePermille, chance > 0, chance <= 1000,
                       uniques.first.map({ $0.giftId == gift.giftId }) ?? true else { return }

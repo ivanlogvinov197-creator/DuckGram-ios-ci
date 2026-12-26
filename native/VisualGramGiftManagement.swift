@@ -7,6 +7,12 @@ public struct VisualGramGiftCollection: Codable, Equatable {
 }
 
 public struct VisualGramScheduledGift: Codable, Equatable {
+    public struct Series: Codable, Equatable {
+        public let id: String
+        public let count: Int
+        public let interval: Int
+    }
+    public var series: Series?
     public var id: String
     public var targetPeerId: Int64
     public var gift: VisualGramGift
@@ -25,9 +31,16 @@ public extension VisualGramLocalAppearance {
         let owned = value.gifts.filter { $0.direction == .received && $0.isHistoryOnly != true }
         var ranks: [String: Int] = [:]
         for (index, id) in (value.giftOrder ?? []).enumerated() where ranks[id] == nil { ranks[id] = index }
+        var pins: [String: Int] = [:]
+        for (index, key) in (value.giftPinOrder ?? []).enumerated() where pins[key] == nil { pins[key] = index }
         func precedes(_ lhs: Int, _ rhs: Int) -> Bool {
             let a = owned[lhs], b = owned[rhs]
             if (a.pinnedToTop == true) != (b.pinnedToTop == true) { return a.pinnedToTop == true }
+            if a.pinnedToTop == true, !pins.isEmpty, case let .unique(first) = a.gift, case let .unique(second) = b.gift {
+                let left = pins["local:" + first.slug] ?? Int.max
+                let right = pins["local:" + second.slug] ?? Int.max
+                if left != right { return left < right }
+            }
             if value.giftOrder != nil {
                 let first = ranks[a.identifier] ?? Int.max, second = ranks[b.identifier] ?? Int.max
                 if first != second { return first < second }
@@ -101,7 +114,8 @@ public extension VisualGramLocalAppearance {
             if let index = sourceIndex {
                 if let address = tonOwnerAddress {
                     guard !history, case .unique = original.gift else { return }
-                    value.gifts[index].tonOwnerAddress = address.isEmpty ? nil : address
+                    let owner = address.contains(".") ? address.lowercased() : address
+                    value.gifts[index].tonOwnerAddress = owner.isEmpty ? nil : owner
                 }
                 value.gifts[index].counterpartyId = counterpartyId; value.gifts[index].date = date; value.gifts[index].text = text; value.gifts[index].textEntities = nil
                 if mirror != nil, original.direction == .sent, counterpartyId == targetPeerId.toInt64() {
@@ -139,7 +153,9 @@ public extension VisualGramLocalAppearance {
     @discardableResult
     func saveGiftOrder(accountId: EnginePeer.Id, targetPeerId: EnginePeer.Id, identifiers: [String]) -> Bool {
         var saved = false
-        self.update(accountId: accountId, targetPeerId: targetPeerId) { value in
+        let committed = self.updateValues { values in
+            let key = String(targetPeerId.toInt64())
+            guard var value = values[key] else { return }
             let owned = value.gifts.filter { $0.direction == .received && $0.isHistoryOnly != true }
             guard identifiers.count == owned.count, Set(identifiers).count == identifiers.count,
                   Set(identifiers) == Set(owned.map { $0.identifier }) else { return }
@@ -149,37 +165,66 @@ public extension VisualGramLocalAppearance {
             let ordered = identifiers.compactMap { byId[$0] }
             let normalized = ordered.filter { $0.pinnedToTop == true } + ordered.filter { $0.pinnedToTop != true }
             value.giftOrder = normalized.map { $0.identifier }
+            if let pins = value.giftPinOrder {
+                // The local-only editor can reorder local slots, never the Telegram slots.
+                let localKeys = Set(pins.filter { $0.hasPrefix("local:") })
+                var reordered = normalized.compactMap { item -> String? in
+                    guard item.pinnedToTop == true, case let .unique(nft) = item.gift else { return nil }
+                    let key = "local:" + nft.slug
+                    return localKeys.contains(key) ? key : nil
+                }.makeIterator()
+                value.giftPinOrder = pins.compactMap { $0.hasPrefix("local:") ? reordered.next() : $0 }
+            }
             var index = 0
             value.gifts = value.gifts.map { gift in
                 guard gift.direction == .received && gift.isHistoryOnly != true else { return gift }
                 defer { index += 1 }
                 return normalized[index]
             }
+            values[key] = value
             saved = true
         }
-        return saved
+        return saved && committed
     }
-    func chatGifts(accountId: EnginePeer.Id, peerId: EnginePeer.Id) -> [VisualGramGift] {
-        let own = self.appearance(accountId: accountId)
+    func chatGifts(accountId: EnginePeer.Id, peerId: EnginePeer.Id, indexedGifts: [VisualGramGift]? = nil) -> [VisualGramGift] {
+        let own = indexedGifts ?? {
+            let value = self.appearance(accountId: accountId)
+            return value.enabled ? value.gifts.filter { $0.counterpartyId == peerId.toInt64() } : []
+        }()
+        guard peerId != accountId else { return own }
         let other = self.appearance(accountId: accountId, targetPeerId: peerId)
-        var result = own.enabled ? own.gifts.filter { $0.counterpartyId == peerId.toInt64() } : []
-        if other.enabled, peerId != accountId {
-            for gift in other.gifts where gift.counterpartyId == accountId.toInt64() {
-                var reverse = gift
-                reverse.direction = gift.direction == .received ? .sent : .received
-                reverse.counterpartyId = peerId.toInt64()
-                let alreadyPresent = result.contains { existing in
-                    if existing.identifier == reverse.identifier { return true }
-                    if existing.direction == reverse.direction && existing.assetIdentifier == reverse.assetIdentifier &&
-                        (existing.cloudMirrorId == reverse.identifier || reverse.cloudMirrorId == existing.identifier) { return true }
-                    // A transferred NFT has separate sent and received records for one event.
-                    if case .unique = reverse.gift {
-                        return existing.assetIdentifier == reverse.assetIdentifier && existing.direction == reverse.direction && existing.date == reverse.date
-                    }
-                    return false
-                }
-                if !alreadyPresent { result.append(reverse) }
-            }
+        guard other.enabled, let first = other.gifts.firstIndex(where: { $0.counterpartyId == accountId.toInt64() }) else { return own }
+
+        // Sender and recipient can refer to the same transfer by either ID.
+        // A shared mirror alone does not make two ordinary gifts identical.
+        struct Key: Hashable {
+            let sent: Bool
+            let asset: String
+            let id: String
+        }
+        var ids = Set<String>(), records = Set<Key>(), mirrors = Set<Key>(), transfers = Set<Key>()
+        func key(_ gift: VisualGramGift, _ id: String) -> Key {
+            return Key(sent: gift.direction == .sent, asset: gift.assetIdentifier, id: id)
+        }
+        func remember(_ gift: VisualGramGift) {
+            let id = gift.identifier
+            ids.insert(id)
+            records.insert(key(gift, id))
+            if let mirror = gift.cloudMirrorId { mirrors.insert(key(gift, mirror)) }
+            if case .unique = gift.gift { transfers.insert(key(gift, String(gift.date))) }
+        }
+        for gift in own { remember(gift) }
+        var result = own
+        for gift in other.gifts[first...] where gift.counterpartyId == accountId.toInt64() {
+            var reverse = gift
+            reverse.direction = gift.direction == .received ? .sent : .received
+            reverse.counterpartyId = peerId.toInt64()
+            let id = reverse.identifier
+            if ids.contains(id) || mirrors.contains(key(reverse, id)) { continue }
+            if let mirror = reverse.cloudMirrorId, records.contains(key(reverse, mirror)) { continue }
+            if case .unique = reverse.gift, transfers.contains(key(reverse, String(reverse.date))) { continue }
+            remember(reverse)
+            result.append(reverse)
         }
         return result
     }
@@ -306,6 +351,47 @@ public extension VisualGramLocalAppearance {
         }
     }
 
+    // The first card and the remaining queue must survive or fail as one write.
+    // Delivery runs on device time. The immediate card keeps its Telegram timestamp.
+    func startOrdinarySeries(accountId: EnginePeer.Id, targetPeerId: EnginePeer.Id, gifts: [VisualGramGift], firstDelivery: Int32?, interval: Int, now: Int32) -> String? {
+        guard (2 ... 500).contains(gifts.count), (1 ... 86399).contains(interval),
+              gifts.allSatisfy({ if case .generic = $0.gift { return true }; return false }),
+              Set(gifts.map { $0.identifier }).count == gifts.count else { return nil }
+        let start = Int64(firstDelivery ?? now)
+        guard start > 0, start + Int64((gifts.count - 1) * interval) < Int64(Int32.max) else { return nil }
+        let series = VisualGramScheduledGift.Series(id: UUID().uuidString, count: gifts.count, interval: interval)
+        let key = String(accountId.toInt64())
+        let saved = self.updateValues { values in
+            if firstDelivery == nil { Self.insertDeliveredGift(gifts[0], targetPeerId: targetPeerId, values: &values) }
+            var account = values[key] ?? VisualGramAppearance()
+            var queue = account.scheduledGifts ?? []
+            for i in gifts.indices where i > 0 || firstDelivery != nil {
+                let time = Int32(start + Int64(i * interval))
+                var gift = gifts[i]
+                gift.date = time
+                var item = VisualGramScheduledGift(targetPeerId: targetPeerId.toInt64(), gift: gift, deliveryDate: time)
+                item.series = series
+                queue.append(item)
+            }
+            account.scheduledGifts = queue
+            values[key] = account
+        }
+        return saved ? series.id : nil
+    }
+
+    func stopOrdinarySeries(accountId: EnginePeer.Id, targetPeerId: EnginePeer.Id, seriesId: String) -> Bool {
+        let key = String(accountId.toInt64())
+        var removed = false
+        let saved = self.updateValues { values in
+            values[key]?.scheduledGifts?.removeAll { item in
+                guard item.series?.id == seriesId, item.targetPeerId == targetPeerId.toInt64() else { return false }
+                removed = true
+                return true
+            }
+        }
+        return saved && removed
+    }
+
     // Removal and insertion share one persisted transaction, so reopening cannot deliver twice.
     @discardableResult
     func deliverScheduledGifts(accountId: EnginePeer.Id, now: Int32) -> [VisualGramScheduledGift] {
@@ -331,9 +417,23 @@ public extension VisualGramLocalAppearance {
         return false
     }
 
+    // Synthetic message ids are compact. A collision must never make an action
+    // operate on whichever gift happens to appear first in the profile.
+    internal static func uniqueLocalGiftIndex(in gifts: [VisualGramGift], owner: EnginePeer.Id, reference: StarGiftReference?) -> Int? {
+        guard Self.isLocalReference(reference), case let .message(id) = reference, id.peerId == owner else { return nil }
+        var result: Int?
+        for index in gifts.indices where gifts[index].localReferenceId == id.id {
+            if result != nil { return nil }
+            result = index
+        }
+        return result
+    }
+
     func localGift(accountId: EnginePeer.Id, reference: StarGiftReference?) -> VisualGramGift? {
         guard Self.isLocalReference(reference), case let .message(id) = reference else { return nil }
-        return self.appearance(accountId: accountId, targetPeerId: id.peerId).gifts.first { $0.reference(accountId: id.peerId) == reference }
+        let gifts = self.appearance(accountId: accountId, targetPeerId: id.peerId).gifts
+        guard let index = Self.uniqueLocalGiftIndex(in: gifts, owner: id.peerId, reference: reference) else { return nil }
+        return gifts[index]
     }
 
     // Read-only preview samples provide the original media and valid attribute combinations.
@@ -341,17 +441,17 @@ public extension VisualGramLocalAppearance {
     static let localGiftUpgradeStars: Int64 = 25
 
     func upgradeLocalGift(accountId: EnginePeer.Id, reference: StarGiftReference?, preview: StarGiftUpgradePreview, keepOriginalInfo: Bool, template: StarGift.UniqueGift? = nil, catalogGift: StarGift.Gift? = nil) -> ProfileGiftsContext.State.StarGift? {
-        guard self.canManageLocalGift(accountId: accountId, reference: reference),
+        guard case let .message(messageId) = reference, messageId.peerId == accountId,
               let local = self.localGift(accountId: accountId, reference: reference), local.direction == .received,
-              local.isHistoryOnly != true, case let .generic(stored) = local.gift,
-              case let .message(messageId) = reference else { return nil }
+              local.isHistoryOnly != true, case let .generic(stored) = local.gift else { return nil }
         let generic = catalogGift ?? stored
         guard generic.id == stored.id, generic.upgradeStars != nil else { return nil }
         guard let unique = Self.makeUpgradedGift(generic, preview: preview, ownerId: messageId.peerId, template: template) else { return nil }
         var result: VisualGramGift?
         let saved = self.updateValues { values in
             let key = String(messageId.peerId.toInt64())
-            guard var value = values[key], let index = value.gifts.firstIndex(where: { $0.identifier == local.identifier }),
+            guard var value = values[key], let index = Self.uniqueLocalGiftIndex(in: value.gifts, owner: messageId.peerId, reference: reference),
+                  value.gifts[index].identifier == local.identifier,
                   value.gifts[index].direction == .received, value.gifts[index].isHistoryOnly != true,
                   case let .generic(current) = value.gifts[index].gift, current.id == generic.id,
                   (catalogGift ?? current).upgradeStars != nil,
@@ -389,17 +489,50 @@ public extension VisualGramLocalAppearance {
     @discardableResult
     func updateGift(accountId: EnginePeer.Id, reference: StarGiftReference?, change: (inout VisualGramGift) -> Void) -> Bool {
         guard self.canManageLocalGift(accountId: accountId, reference: reference), let gift = self.localGift(accountId: accountId, reference: reference), case let .message(id) = reference else { return false }
-        self.update(accountId: accountId, targetPeerId: id.peerId) { value in
-            if let index = value.gifts.firstIndex(where: { $0.identifier == gift.identifier }) { change(&value.gifts[index]) }
+        var changed = false
+        let saved = self.updateValues { values in
+            let key = String(id.peerId.toInt64())
+            guard var value = values[key], value.enabled,
+                  let index = Self.uniqueLocalGiftIndex(in: value.gifts, owner: id.peerId, reference: reference),
+                  value.gifts[index].identifier == gift.identifier, value.gifts[index].direction == .received,
+                  value.gifts[index].isHistoryOnly != true else { return }
+            change(&value.gifts[index])
+            values[key] = value
+            changed = true
         }
-        return true
+        return saved && changed
     }
 
     func removeLocalGifts(accountId: EnginePeer.Id, targetPeerId: EnginePeer.Id? = nil, identifiers: Set<String>) {
         self.update(accountId: accountId, targetPeerId: targetPeerId) { value in Self.removeGiftData(from: &value, identifiers: identifiers) }
     }
 
+    func deleteSelectedGifts(targetPeerId: EnginePeer.Id, identifiers: Set<String>) -> Bool {
+        guard !identifiers.isEmpty else { return false }
+        var deleted = false
+        let saved = self.updateValues { values in
+            let key = String(targetPeerId.toInt64())
+            guard var value = values[key] else { return }
+            let selected = value.gifts.filter { identifiers.contains($0.identifier) }
+            guard selected.count == identifiers.count, Set(selected.map { $0.identifier }) == identifiers,
+                  selected.allSatisfy({ $0.direction == .received && $0.isHistoryOnly != true }) else { return }
+            Self.removeGiftData(from: &value, identifiers: identifiers)
+            values[key] = value
+            deleted = true
+        }
+        return saved && deleted
+    }
+
     static func removeGiftData(from value: inout VisualGramAppearance, identifiers: Set<String>) {
+            guard !identifiers.isEmpty else { return }
+            if value.giftPinOrder != nil {
+                let removedPins = Set(value.gifts.compactMap { gift -> String? in
+                    guard identifiers.contains(gift.identifier), gift.direction == .received,
+                          gift.isHistoryOnly != true, case let .unique(nft) = gift.gift else { return nil }
+                    return "local:" + nft.slug
+                })
+                value.giftPinOrder?.removeAll { removedPins.contains($0) }
+            }
             if case let .starGift(id, _, _, _, _, _, _, _, _) = value.emojiStatus?.content,
                value.gifts.contains(where: { local in
                    guard identifiers.contains(local.identifier), local.direction == .received, local.isHistoryOnly != true,
@@ -416,22 +549,183 @@ public extension VisualGramLocalAppearance {
             if let id = value.gramCardBackgroundId, identifiers.contains(id) { value.gramCardBackgroundId = nil }
     }
 
-    func reorderGifts(accountId: EnginePeer.Id, targetPeerId: EnginePeer.Id? = nil, references: [StarGiftReference], updatePins: Bool = false) {
+    func reorderGifts(accountId: EnginePeer.Id, targetPeerId: EnginePeer.Id? = nil, references: [StarGiftReference]) {
         let target = targetPeerId ?? accountId
         self.update(accountId: accountId, targetPeerId: target) { value in
             let byReference = Dictionary(value.gifts.enumerated().map { ($0.element.reference(accountId: target), $0.offset) }, uniquingKeysWith: { first, _ in first })
             var seen = Set<Int>()
             let ranked = references.compactMap { byReference[$0] }.filter { seen.insert($0).inserted }
-            if updatePins {
-                for index in value.gifts.indices {
-                    value.gifts[index].pinnedToTop = seen.contains(index)
-                }
-            }
             value.gifts = (ranked + value.gifts.indices.filter { !seen.contains($0) }).map { value.gifts[$0] }
         }
     }
 
-    func profileState(_ server: ProfileGiftsContext.State, accountId: EnginePeer.Id, peerId: EnginePeer.Id, collectionId: Int32?, senders: [Int64: EnginePeer] = [:]) -> ProfileGiftsContext.State {
+    static func publicGiftOrder(order: [String]?, pins: [String]) -> [String] {
+        let prefix = "pin:v1:"
+        return [prefix] + pins.map { prefix + $0 } + (order ?? [])
+    }
+
+    // No Telegram reference is retained by the menu. In particular, two hearts with
+    // the same catalogue id are different instances. Never fall back to row indices.
+    static func telegramGiftKey(_ item: ProfileGiftsContext.State.StarGift, owner: EnginePeer.Id) -> String? {
+        guard item.savedToProfile, !Self.isLocalReference(item.reference) else { return nil }
+        let scope = "tg/\(owner.toInt64())/"
+        switch item.gift {
+        case let .unique(nft):
+            guard !nft.slug.isEmpty else { return nil }
+            return scope + "u/" + nft.slug.lowercased()
+        case let .generic(gift):
+            switch item.reference {
+            case let .message(id):
+                return scope + "m/\(id.peerId.toInt64())/\(id.namespace)/\(id.id)/\(gift.id)"
+            case let .peer(peer, id) where peer == owner:
+                return scope + "p/\(id)/\(gift.id)"
+            default:
+                return nil
+            }
+        }
+    }
+
+    enum TelegramGiftAction {
+        case hide, restore
+        case transferCopy(EnginePeer.Id)
+    }
+
+    // Deliberately has no Account, Network, Payments or ProfileGiftsContext argument.
+    // Only the private overlay, its normal demo outbox and journal can change.
+    @discardableResult
+    func applyTelegramGifts(accountId: EnginePeer.Id, items: [VisualGramCollectionImport.Item], action: TelegramGiftAction, now: Int32) -> Bool {
+        let keys = items.compactMap { $0.ownedKey }
+        let scope = "tg/\(accountId.toInt64())/"
+        guard !keys.isEmpty, keys.count == items.count, Set(keys).count == keys.count,
+              keys.allSatisfy({ $0.hasPrefix(scope) }) else { return false }
+        let recipient: EnginePeer.Id?
+        switch action {
+        case let .transferCopy(peer):
+            guard peer != accountId, peer.namespace == Namespaces.Peer.CloudUser, peer.toInt64() > 0 else { return false }
+            recipient = peer
+        default:
+            recipient = nil
+        }
+        var applied = false
+        let saved = self.updateValues(recordOperations: recipient != nil) { values in
+            let ownerKey = String(accountId.toInt64())
+            var owner = values[ownerKey] ?? VisualGramAppearance()
+            var hidden = owner.hiddenTelegramGifts ?? [:]
+            if case .restore = action {
+                guard keys.allSatisfy({ hidden[$0] != nil }) else { return }
+                for key in keys { hidden.removeValue(forKey: key) }
+            } else {
+                guard keys.allSatisfy({ hidden[$0] == nil }) else { return }
+                owner.enabled = true
+                if let recipient {
+                    let targetKey = String(recipient.toInt64())
+                    var target = values[targetKey] ?? VisualGramAppearance()
+                    var existing = Set(target.gifts.compactMap { item -> String? in
+                        guard item.direction == .received, item.isHistoryOnly != true,
+                              case let .unique(nft) = item.gift else { return nil }
+                        return nft.slug.lowercased()
+                    })
+                    // Stage locally. Reject a duplicate NFT without replacing anyone's copy.
+                    for (key, item) in zip(keys, items) {
+                        if case let .unique(nft) = item.gift, !existing.insert(nft.slug.lowercased()).inserted { return }
+                        var sent = VisualGramGift(gift: item.gift, counterpartyId: recipient.toInt64(), direction: .sent, date: now, text: "")
+                        sent.gift = sent.displayGift(accountId: accountId)
+                        sent.isTransferred = true
+                        sent.isHistoryOnly = true
+                        owner.gifts.append(sent)
+                        hidden[key] = sent.identifier
+                        var received = sent
+                        received.direction = .received
+                        received.counterpartyId = accountId.toInt64()
+                        received.isHistoryOnly = false
+                        received.savedToProfile = true
+                        target.gifts.append(received)
+                    }
+                    target.enabled = true
+                    values[targetKey] = target
+                } else {
+                    for key in keys { hidden[key] = "hidden" }
+                }
+            }
+            owner.hiddenTelegramGifts = hidden.isEmpty ? nil : hidden
+            values[ownerKey] = owner
+            applied = true
+        }
+        return saved && applied
+    }
+
+    static func readPublicGiftOrder(_ value: inout VisualGramAppearance) {
+        let prefix = "pin:v1:"
+        guard let order = value.giftOrder, order.first == prefix else { return }
+        let pins = order.dropFirst().prefix { $0.hasPrefix(prefix) }
+        value.giftPinOrder = pins.map { String($0.dropFirst(prefix.count)) }
+        let rest = order.dropFirst(1 + pins.count)
+        value.giftOrder = rest.isEmpty ? nil : Array(rest)
+    }
+
+    private static func pinKey(_ item: ProfileGiftsContext.State.StarGift) -> String? {
+        guard case let .unique(nft) = item.gift else { return nil }
+        return (Self.isLocalReference(item.reference) ? "local:" : "nft:") + nft.slug
+    }
+
+    // Only a mixed edit is intercepted. A rejection must never fall through to
+    // Telegram, even when the new list is empty or contains only real gifts.
+    static func usesLocalPins(_ value: VisualGramAppearance, references: [StarGiftReference]) -> Bool {
+        if references.contains(where: { Self.isLocalReference($0) }) { return true }
+        guard value.enabled else { return false }
+        return value.gifts.contains {
+            $0.direction == .received && $0.isHistoryOnly != true && $0.savedToProfile != false &&
+                (value.giftPinOrder != nil || $0.pinnedToTop == true)
+        }
+    }
+
+    @discardableResult
+    func saveProfilePins(peerId: EnginePeer.Id, state: ProfileGiftsContext.State, references: [StarGiftReference], limit: Int) -> Bool {
+        let requested = Set(references)
+        guard requested.count == references.count, requested.count <= limit else { return false }
+        var keys: [StarGiftReference: String] = [:]
+        for list in [state.gifts, state.filteredGifts] {
+            for item in list {
+                guard let ref = item.reference, requested.contains(ref), let key = Self.pinKey(item) else { continue }
+                guard item.savedToProfile || Self.isLocalReference(ref) else { return false }
+                guard keys[ref] == nil || keys[ref] == key else { return false }
+                keys[ref] = key
+            }
+        }
+        let order = references.compactMap { keys[$0] }
+        guard order.count == references.count, Set(order).count == order.count else { return false }
+        var applied = false
+        let written = self.updateValues(recordOperations: false) { values in
+            let profileKey = String(peerId.toInt64())
+            guard var value = values[profileKey], value.enabled else { return }
+            var remaining = Set(references.filter { Self.isLocalReference($0) })
+            var localOrder: [StarGiftReference: String] = [:]
+            for i in value.gifts.indices where value.gifts[i].direction == .received && value.gifts[i].isHistoryOnly != true {
+                let ref = value.gifts[i].reference(accountId: peerId)
+                if requested.contains(ref) {
+                    guard remaining.remove(ref) != nil, case let .unique(nft) = value.gifts[i].gift,
+                          keys[ref] == "local:" + nft.slug else { return }
+                    value.gifts[i].pinnedToTop = true
+                    value.gifts[i].savedToProfile = true
+                    localOrder[ref] = value.gifts[i].identifier
+                } else if value.gifts[i].pinnedToTop == true {
+                    value.gifts[i].pinnedToTop = false
+                }
+            }
+            guard remaining.isEmpty else { return }
+            value.giftPinOrder = order
+            if let previous = value.giftOrder {
+                let ids = references.compactMap { localOrder[$0] }
+                let moved = Set(ids)
+                value.giftOrder = ids + previous.filter { !moved.contains($0) }
+            }
+            values[profileKey] = value
+            applied = true
+        }
+        return written && applied
+    }
+
+    func profileState(_ server: ProfileGiftsContext.State, accountId: EnginePeer.Id, peerId: EnginePeer.Id, collectionId: Int32?, senders: [Int64: EnginePeer] = [:], pinLimit: Int = 6) -> ProfileGiftsContext.State {
         let value = self.appearance(accountId: accountId, targetPeerId: peerId)
         guard value.enabled else { return server }
         var result = server
@@ -447,12 +741,15 @@ public extension VisualGramLocalAppearance {
             if let collectionId, !(item.collectionIds ?? []).contains(collectionId) { continue }
             if case let .unique(gift) = item.gift { localSlugs.insert(gift.slug) }
             guard accountId == peerId || item.savedToProfile != false else { continue }
-            let displayed = item.profileGift(accountId: peerId, sender: item.counterpartyId.flatMap { senders[$0] })
+            var displayed = item.profileGift(accountId: peerId, sender: item.counterpartyId.flatMap { senders[$0] })
+            if !displayed.savedToProfile && displayed.pinnedToTop { displayed = displayed.withPinnedToTop(false) }
             if let reference = displayed.reference, let rank = positions[item.identifier] { orderRanks?[reference] = rank }
             gifts.append(displayed)
         }
-        if gifts.isEmpty && localSlugs.isEmpty && orderRanks == nil { return server }
+        let hidden = accountId == peerId ? value.hiddenTelegramGifts : nil
+        if gifts.isEmpty && localSlugs.isEmpty && orderRanks == nil && hidden == nil { return server }
         let keepRemote: (ProfileGiftsContext.State.StarGift) -> Bool = { item in
+            if let hidden, let key = Self.telegramGiftKey(item, owner: peerId), hidden[key] != nil { return false }
             if case let .unique(gift) = item.gift { return !localSlugs.contains(gift.slug) }; return true
         }
         result.gifts = server.gifts.isEmpty ? gifts : gifts + server.gifts.filter(keepRemote)
@@ -472,7 +769,46 @@ public extension VisualGramLocalAppearance {
         let remote = server.filteredGifts.filter(keepRemote)
         result.filteredGifts = remote.isEmpty ? matching : matching + remote
         result.count = max(0, (server.count ?? Int32(server.filteredGifts.count)) - Int32(server.filteredGifts.count - remote.count)) + Int32(matching.count)
-        func arrange(_ items: [ProfileGiftsContext.State.StarGift]) -> [ProfileGiftsContext.State.StarGift] {
+        // Resolve once against the full list so filtering cannot free a pin slot.
+        // Old profiles have independent flags: keep the visible local pins first.
+        var pinRanks: [String: Int] = [:]
+        let usesPins = gifts.contains { $0.savedToProfile && (value.giftPinOrder != nil || $0.pinnedToTop) }
+        if usesPins {
+            let visibleLocal = Set(gifts.compactMap { item in
+                item.pinnedToTop && item.savedToProfile ? Self.pinKey(item) : nil
+            })
+            let order = value.giftPinOrder ?? result.gifts.compactMap { item in
+                item.pinnedToTop && item.savedToProfile ? Self.pinKey(item) : nil
+            }
+            for key in order where pinRanks.count < pinLimit && pinRanks[key] == nil {
+                if key.hasPrefix("local:") && !visibleLocal.contains(key) { continue }
+                if key.hasPrefix("nft:"), let hidden, hidden["tg/\(peerId.toInt64())/u/" + key.dropFirst(4).lowercased()] != nil { continue }
+                pinRanks[key] = pinRanks.count
+            }
+        }
+        func arrange(_ source: [ProfileGiftsContext.State.StarGift]) -> [ProfileGiftsContext.State.StarGift] {
+            var items = source
+            if usesPins {
+                var occupied = Set<Int>()
+                var ordered: [(Int, ProfileGiftsContext.State.StarGift)] = []
+                var rest: [ProfileGiftsContext.State.StarGift] = []
+                rest.reserveCapacity(source.count)
+                for item in source {
+                    let local = Self.isLocalReference(item.reference)
+                    if item.savedToProfile, (!local || item.pinnedToTop),
+                       let key = Self.pinKey(item), let rank = pinRanks[key], occupied.insert(rank).inserted {
+                        ordered.append((rank, item.pinnedToTop ? item : item.withPinnedToTop(true)))
+                    } else {
+                        rest.append(item.pinnedToTop ? item.withPinnedToTop(false) : item)
+                    }
+                }
+                let pinned = ordered.sorted { $0.0 < $1.0 }.map { $0.1 }
+                if orderRanks == nil {
+                    if server.sorting == .date && collectionId == nil { rest.sort { $0.date > $1.date } }
+                    return pinned + rest
+                }
+                items = pinned + rest
+            }
             if let ranks = orderRanks {
                 let scores = items.map { item in
                     item.pinnedToTop ? -1 : (item.reference.flatMap { ranks[$0] } ?? Int.max)
@@ -553,5 +889,42 @@ public extension VisualGramLocalAppearance {
             return StarGiftCollection(id: collection.id, title: collection.title, icon: collection.icon, count: collection.count + Int32(added), hash: collection.hash)
         }
         return result
+    }
+}
+
+public extension VisualGramLocalAppearance {
+    // The resale catalog uses .uniqueGift without a saved reference. Its
+    // displayed owner, unlike a slug alone, distinguishes local copies.
+    func localCatalogReference(_ gift: StarGift.UniqueGift) -> StarGiftReference? {
+        guard case let .peerId(owner) = gift.owner, let value = self.snapshotValues()[String(owner.toInt64())],
+              value.enabled else { return nil }
+        let local = value.gifts.first { candidate in
+            guard candidate.direction == .received, candidate.isHistoryOnly != true,
+                  case let .unique(stored) = candidate.gift else { return false }
+            return stored.id == gift.id && stored.slug == gift.slug
+        }
+        return local?.reference(accountId: owner)
+    }
+
+    // The same generic gift can be received repeatedly. Its catalog id, date
+    // or sender cannot identify a stored copy. Recheck the exact local id
+    // under the write lock, including the case of a synthetic hash collision.
+    @discardableResult
+    func deleteLocalOrdinaryGift(accountId: EnginePeer.Id, reference: StarGiftReference, expectedIdentifier: String? = nil, expectedGiftId: Int64? = nil) -> Bool {
+        guard Self.isLocalReference(reference), case let .message(id) = reference, id.peerId == accountId else { return false }
+        var deleted = false
+        let saved = self.updateValues { values in
+            let key = String(accountId.toInt64())
+            guard var value = values[key], value.enabled else { return }
+            let matches = value.gifts.filter { $0.reference(accountId: accountId) == reference }
+            guard matches.count == 1, let local = matches.first, local.direction == .received,
+                  local.isHistoryOnly != true, case let .generic(gift) = local.gift,
+                  expectedIdentifier == nil || expectedIdentifier == local.identifier,
+                  expectedGiftId == nil || expectedGiftId == gift.id else { return }
+            Self.removeGiftData(from: &value, identifiers: [local.identifier])
+            values[key] = value
+            deleted = true
+        }
+        return saved && deleted
     }
 }

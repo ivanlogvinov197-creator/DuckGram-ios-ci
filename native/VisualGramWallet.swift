@@ -58,7 +58,7 @@ public extension VisualGramLocalAppearance {
 
     func saveBalanceHistoryOrder(target: EnginePeer.Id, currency: VisualGramBalanceHistory, ids: [String]) -> Bool {
         var saved = false
-        self.updateValues(recordOperations: false) { values in
+        let persisted = self.updateValues(recordOperations: false) { values in
             let key = String(target.toInt64())
             guard var value = values[key] else { return }
             let current = currency.displayedEntries(in: value).map(\.id)
@@ -68,7 +68,7 @@ public extension VisualGramLocalAppearance {
             values[key] = value
             saved = true
         }
-        return saved
+        return persisted && saved
     }
 
     func editBalanceHistoryEntry(target: EnginePeer.Id, currency: VisualGramBalanceHistory, id: String, edit: VisualGramGift.StarsTransaction.HistoryEdit) -> Bool {
@@ -89,7 +89,7 @@ public extension VisualGramLocalAppearance {
 
     private func updateBalanceHistoryEntry(target: EnginePeer.Id, currency: VisualGramBalanceHistory, id: String, _ update: (inout VisualGramGift.StarsTransaction) -> Bool) -> Bool {
         var saved = false
-        self.updateValues(recordOperations: false) { values in
+        let persisted = self.updateValues(recordOperations: false) { values in
             let key = String(target.toInt64())
             guard var value = values[key], var entries = value[keyPath: currency.entries],
                   let index = entries.firstIndex(where: { $0.id == id && $0.hiddenFromBalanceHistory != true }),
@@ -101,7 +101,44 @@ public extension VisualGramLocalAppearance {
             values[key] = value
             saved = true
         }
-        return saved
+        return persisted && saved
+    }
+
+    static func validGramAddress(_ address: String) -> Bool {
+        !address.contains(".") && VisualGramGift.validTonOwnerAddress(address)
+    }
+
+    func addGramEntry(target: EnginePeer.Id, amount: Int64, comment: String, date: Int32) -> Bool {
+        guard amount != 0, date > 0 else { return false }
+        var added = false
+        let saved = self.updateValues(recordOperations: false) { values in
+            let key = String(target.toInt64())
+            var value = values[key] ?? VisualGramAppearance()
+            let (next, overflow) = (value.grams ?? 0).addingReportingOverflow(amount)
+            guard !overflow, next >= 0 else { return }
+            value.enabled = true
+            value.grams = next
+            var history = value.gramHistory ?? []
+            history.append(.init(id: UUID().uuidString, date: date, amount: amount, kind: amount > 0 ? .topUp : .adjustment, title: nil, peerId: nil, gift: nil, comment: comment.isEmpty ? nil : comment))
+            value.gramHistory = history
+            values[key] = value
+            added = true
+        }
+        return saved && added
+    }
+
+    func setGramAddress(target: EnginePeer.Id, input: String) -> Bool {
+        let address = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard address.isEmpty || Self.validGramAddress(address) else { return false }
+        return self.updateValues(recordOperations: false) { values in
+            values[String(target.toInt64()), default: VisualGramAppearance()].gramDisplayAddress = address.isEmpty ? nil : address
+        }
+    }
+
+    // Display only. Never resolve a real wallet address into a DuckGram recipient.
+    static func displayedGramAddress(peerId: EnginePeer.Id, appearance: VisualGramAppearance) -> String {
+        if let custom = appearance.gramDisplayAddress, Self.validGramAddress(custom) { return custom }
+        return Self.visualWalletAddress(peerId: peerId)
     }
 
     static func visualWalletAddress(peerId: EnginePeer.Id) -> String {
@@ -219,7 +256,7 @@ public extension VisualGramLocalAppearance {
     func topUpLocalGrams(accountId: EnginePeer.Id, amount: Int64, now: Int32) -> Bool {
         guard amount > 0 else { return false }
         var applied = false
-        self.updateValues(recordOperations: false) { values in
+        let persisted = self.updateValues(recordOperations: false) { values in
             let key = String(accountId.toInt64())
             var value = values[key] ?? VisualGramAppearance()
             let (balance, overflow) = (value.grams ?? 0).addingReportingOverflow(amount)
@@ -232,7 +269,7 @@ public extension VisualGramLocalAppearance {
             values[key] = value
             applied = true
         }
-        return applied
+        return persisted && applied
     }
 
     static func cardStickerAddress(_ gift: VisualGramGift) -> String { "visualgram:" + gift.identifier }
@@ -254,17 +291,72 @@ public extension VisualGramLocalAppearance {
         return NSDecimalNumber(decimal: rounded).int64Value
     }
 
+    static func isGramCardGift(_ gift: VisualGramGift) -> Bool {
+        guard gift.direction == .received, gift.isHistoryOnly != true,
+              !gift.isBurnedCollectible, case .unique = gift.gift else { return false }
+        return true
+    }
+
+    // Recheck ownership under the same lock as the write. A transfer or craft can
+    // remove a gift while the native sticker gesture is still in flight.
+    func saveGramCard(accountId: EnginePeer.Id, stickers: [(address: String, placement: VisualGramGift.CardPlacement, background: Bool)]) -> Bool {
+        guard stickers.count <= 10 else { return false }
+        let key = String(accountId.toInt64())
+        var accepted = false
+        let stored = self.updateValues { values in
+            guard var value = values[key], value.enabled, value.grams != nil else { return }
+            var ids: [String] = []
+            var placements: [String: VisualGramGift.CardPlacement] = [:]
+            var background: String?
+            let requested = Set(stickers.map { $0.address })
+            var owned: [String: String] = [:]
+            for gift in value.gifts where Self.isGramCardGift(gift) {
+                let address = Self.cardStickerAddress(gift)
+                if requested.contains(address) { owned[address] = gift.identifier }
+                if owned.count == requested.count { break }
+            }
+            for sticker in stickers {
+                guard let id = owned[sticker.address], placements[id] == nil else { return }
+                if sticker.background {
+                    guard background == nil else { return }
+                    background = id
+                }
+                ids.append(id)
+                placements[id] = sticker.placement.normalized
+            }
+            value.gramCardGiftIds = ids
+            value.gramCardBackgroundId = background
+            value.gramCardPlacements = placements
+            values[key] = value
+            accepted = true
+        }
+        return stored && accepted
+    }
+
+    // Keep the saved sticker order, but visit even a large collection at most once.
+    static func selectedGramCardGifts(in value: VisualGramAppearance) -> [VisualGramGift] {
+        guard let ids = value.gramCardGiftIds, !ids.isEmpty else { return [] }
+        let ordered = ids.prefix(10)
+        var missing = Set(ordered)
+        var selected: [String: VisualGramGift] = [:]
+        for gift in value.gifts {
+            let id = gift.identifier
+            guard missing.contains(id), Self.isGramCardGift(gift) else { continue }
+            selected[id] = gift
+            missing.remove(id)
+            if missing.isEmpty { break }
+        }
+        return ordered.compactMap { selected[$0] }
+    }
+
     func displayWalletCard(accountId: EnginePeer.Id, peerId: EnginePeer.Id, server: WalletCard?, appearanceOverride: VisualGramAppearance? = nil) -> WalletCard? {
         guard VisualGramActivation.shared.authorizesAppearance() else { return server }
         let value = appearanceOverride ?? self.appearance(accountId: accountId, targetPeerId: peerId)
         if appearanceOverride == nil && value.enabled && value.hideProfileGramCard == true { return nil }
         guard value.enabled, let grams = value.grams else { return server }
-        let selected = (value.gramCardGiftIds ?? []).prefix(10).compactMap { id -> VisualGramGift? in
-            value.gifts.first { $0.identifier == id && $0.direction == .received && $0.isHistoryOnly != true }
-        }
+        let selected = Self.selectedGramCardGifts(in: value)
         let stickers = selected.enumerated().compactMap { index, local -> WalletCard.Sticker? in
-            guard case let .unique(gift) = local.displayGift(accountId: peerId) else { return nil }
-            let nft = WalletNftItem(collectionAddress: nil, address: Self.cardStickerAddress(local), ownerAddress: "", index: String(gift.number), name: gift.title, description: nil, image: nil, imageSmall: nil, contentUrl: nil, lottie: nil, attributes: nil, extra: nil, gift: gift)
+            guard let nft = Self.gramCardNft(local, accountId: peerId) else { return nil }
             let placement = (value.gramCardPlacements?[local.identifier] ?? .init(x: 20.0 + Double(index % 4) * 20.0, y: 74.0 - Double(index / 4) * 24.0)).normalized
             let width = 83.4 / 361.0 * 100 * placement.scale
             return WalletCard.Sticker(coordinates: .init(x: placement.x, y: placement.y, width: width, height: width * 370 / 220, rotation: placement.angle, cornerRadius: nil), nft: nft)
@@ -273,7 +365,12 @@ public extension VisualGramLocalAppearance {
         if let local = selected.first(where: { $0.identifier == value.gramCardBackgroundId }) {
             background = stickers.first(where: { $0.nft.address == Self.cardStickerAddress(local) })?.nft
         }
-        return WalletCard(address: Self.visualWalletAddress(peerId: peerId), balance: grams, stickers: stickers, backgroundNft: background)
+        return WalletCard(address: Self.displayedGramAddress(peerId: peerId, appearance: value), balance: grams, stickers: stickers, backgroundNft: background)
+    }
+
+    static func gramCardNft(_ local: VisualGramGift, accountId: EnginePeer.Id) -> WalletNftItem? {
+        guard Self.isGramCardGift(local), case let .unique(gift) = local.displayGift(accountId: accountId) else { return nil }
+        return WalletNftItem(collectionAddress: nil, address: Self.cardStickerAddress(local), ownerAddress: local.tonOwnerAddress ?? "", index: String(gift.number), name: "\(gift.title) #\(gift.number)", description: nil, image: nil, imageSmall: nil, contentUrl: nil, lottie: nil, attributes: nil, extra: nil, gift: gift)
     }
 
     func giftForLocalPurchase(accountId: EnginePeer.Id, gift: StarGift.UniqueGift, starsPerGram: Decimal? = nil) -> StarGift.UniqueGift {
@@ -294,7 +391,8 @@ public extension VisualGramLocalAppearance {
             let seller = Self.localGiftSeller(values: values, gift: gift)
             if let (sellerId, index) = seller {
                 let sellerRawId = sellerId.toInt64(), key = String(sellerId.toInt64())
-                guard key != buyerKey, key != String(recipientPeerId.toInt64()), var sellerValue = values[key], sellerValue.enabled else { return }
+                guard key != buyerKey, key != String(recipientPeerId.toInt64()), var sellerValue = values[key], sellerValue.enabled,
+                      Self.acceptsLocalNFTs(["unique:" + gift.slug.lowercased()], in: values[String(recipientPeerId.toInt64())]) else { return }
                 let listing = sellerValue.gifts[index]
                 let asking: Int64?
                 if let grams = listing.resaleGrams, grams > 0 { asking = grams }

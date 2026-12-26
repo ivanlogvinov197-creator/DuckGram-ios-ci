@@ -6,6 +6,20 @@ from prepare_native import replace
 def apply_management(root: Path, project: Path):
     gifts = root / "submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift"
     replace(gifts, '    func apiStarGiftReference(transaction: Transaction) -> Api.InputSavedStarGift? {\n', '    func apiStarGiftReference(transaction: Transaction) -> Api.InputSavedStarGift? {\n        guard !VisualGramLocalAppearance.isLocalReference(self) else { return nil }\n')
+    # ProfileGiftsContext mutates its Telegram cache/count optimistically.
+    # Route before touching the impl AND before a direct engine RPC.
+    delete = 'func _internal_deleteStarGift(account: Account, reference: StarGiftReference) -> Signal<Never, NoError> {\n'
+    replace(gifts, delete, delete + '''    if VisualGramLocalAppearance.isLocalReference(reference) {
+        VisualGramLocalAppearance.shared.deleteLocalOrdinaryGift(accountId: account.peerId, reference: reference)
+        return .complete()
+    }
+''')
+    transfer = '    public func transferStarGift(prepaid: Bool, reference: StarGiftReference, peerId: EnginePeer.Id) -> Signal<Never, TransferStarGiftError> {\n'
+    replace(gifts, transfer, transfer + '''        if VisualGramLocalAppearance.isLocalReference(reference) {
+            guard case let .message(id) = reference, id.peerId == self.peerId else { return .fail(.generic) }
+            return _internal_transferStarGift(account: self.visualGramAccount, prepaid: prepaid, reference: reference, peerId: peerId)
+        }
+''')
     replace(gifts, '    func loadMore(reload: Bool = false) {\n        let peerId = self.peerId\n        let collectionId = self.collectionId\n', '''    func loadMore(reload: Bool = false) {
         if let collectionId = self.collectionId, collectionId < 0 {
             self.dataState = .ready(canLoadMore: false, nextOffset: nil)
@@ -18,24 +32,38 @@ def apply_management(root: Path, project: Path):
         let peerId = self.peerId
         let collectionId = self.collectionId
 ''')
-    replace(gifts, '        return state\n    }\n}\n\n// MARK: - CraftGiftsContext', '''        return state.map { VisualGramLocalAppearance.shared.profileState($0, accountId: self.visualGramAccount.peerId, peerId: self.peerId, collectionId: self.collectionId) }
+    replace(gifts, '        return state\n    }\n}\n\n// MARK: - CraftGiftsContext', '''        return state.map { VisualGramLocalAppearance.shared.profileState($0, accountId: self.visualGramAccount.peerId, peerId: self.peerId, collectionId: self.collectionId, pinLimit: self.visualGramPinLimit.with { $0 }) }
+    }
+
+    private func handleVisualGramPins(_ references: [StarGiftReference], toggle: Bool? = nil) -> Bool? {
+        let store = VisualGramLocalAppearance.shared
+        let value = store.appearance(accountId: self.visualGramAccount.peerId, targetPeerId: self.peerId)
+        guard VisualGramLocalAppearance.usesLocalPins(value, references: references) else { return nil }
+        guard self.peerId == self.visualGramAccount.peerId, value.enabled,
+              self.collectionId == nil, let state = self.currentState else { return false }
+        var pins = references
+        if let toggle, let ref = references.first {
+            pins = state.gifts.filter { $0.pinnedToTop }.compactMap { $0.reference }
+            if toggle {
+                if !pins.contains(ref) { pins.append(ref) }
+            } else {
+                pins.removeAll { $0 == ref }
+            }
+        }
+        return store.saveProfilePins(peerId: self.peerId, state: state, references: pins, limit: self.visualGramPinLimit.with { $0 })
     }
 }
 
 // MARK: - CraftGiftsContext''')
     controls = {
+        'deleteStarGift(reference: StarGiftReference)': '''        if VisualGramLocalAppearance.isLocalReference(reference) {
+            guard self.peerId == self.visualGramAccount.peerId else { return }
+            VisualGramLocalAppearance.shared.deleteLocalOrdinaryGift(accountId: self.visualGramAccount.peerId, reference: reference)
+            return
+        }
+''',
         'updateStarGiftAddedToProfile(reference: StarGiftReference, added: Bool)': '''        if VisualGramLocalAppearance.isLocalReference(reference) {
             _ = VisualGramLocalAppearance.shared.updateGift(accountId: self.visualGramAccount.peerId, reference: reference) { $0.savedToProfile = added; if !added { $0.pinnedToTop = false } }
-            return
-        }
-''',
-        'updateStarGiftPinnedToTop(reference: StarGiftReference, pinnedToTop: Bool)': '''        if VisualGramLocalAppearance.isLocalReference(reference) {
-            _ = VisualGramLocalAppearance.shared.updateGift(accountId: self.visualGramAccount.peerId, reference: reference) { $0.pinnedToTop = pinnedToTop; if pinnedToTop { $0.savedToProfile = true } }
-            return
-        }
-''',
-        'updatePinnedToTopStarGifts(references: [StarGiftReference])': '''        if references.contains(where: { VisualGramLocalAppearance.isLocalReference($0) }) {
-            VisualGramLocalAppearance.shared.reorderGifts(accountId: self.visualGramAccount.peerId, targetPeerId: self.peerId, references: references, updatePins: true)
             return
         }
 ''',
@@ -53,6 +81,31 @@ def apply_management(root: Path, project: Path):
     for signature, body in controls.items():
         old = f'    public func {signature} {{\n        self.impl.with'
         replace(gifts, old, f'    public func {signature} {{\n' + body + '        self.impl.with')
+    for signature, args, call in (
+        ("updateStarGiftPinnedToTop(reference: StarGiftReference, pinnedToTop: Bool)",
+         "[reference], toggle: pinnedToTop", "updateStarGiftPinnedToTop(reference: reference, pinnedToTop: pinnedToTop)"),
+        ("updatePinnedToTopStarGifts(references: [StarGiftReference])",
+         "references", "updatePinnedToTopStarGifts(references: references)"),
+    ):
+        original = "        self.impl.with { impl in\n            impl." + call + "\n        }\n"
+        replace(gifts, f"    public func {signature} {{\n" + original,
+                f"    @discardableResult\n    public func {signature} -> Bool {{\n"
+                f"        if let saved = self.handleVisualGramPins({args}) {{ return saved }}\n"
+                + original + "        return true\n")
+    pane = root / "submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources"
+    replace(pane / "PeerInfoGiftsPaneNode.swift", """                var updatedPinnedGifts = self.giftsListView.pinnedReferences
+                if let index = updatedPinnedGifts.firstIndex(of: unpinnedReference), let reference = gift.reference {
+                    updatedPinnedGifts[index] = reference
+                }
+                self.profileGifts.updatePinnedToTopStarGifts(references: updatedPinnedGifts)""", """                var updatedPinnedGifts = self.profileGifts.currentState?.gifts.filter { $0.pinnedToTop }.compactMap { $0.reference } ?? []
+                guard let index = updatedPinnedGifts.firstIndex(of: unpinnedReference), let reference = gift.reference,
+                      !updatedPinnedGifts.contains(reference) else { return }
+                updatedPinnedGifts[index] = reference
+                guard self.profileGifts.updatePinnedToTopStarGifts(references: updatedPinnedGifts) else { return }""")
+    toggle = "profileGifts.updateStarGiftPinnedToTop(reference: reference, pinnedToTop: pinnedToTop)"
+    replace(pane / "PeerInfoGiftsPaneNode.swift", "                        " + toggle,
+            "                        guard " + toggle + " else { return }")
+    replace(pane / "GiftsListView.swift", "self." + toggle, "guard self." + toggle + " else { return false }")
     signature = 'func _internal_updateStarGiftsPinnedToTop(account: Account, peerId: EnginePeer.Id, references: [StarGiftReference]) -> Signal<Never, NoError> {\n'
     replace(gifts, signature, signature + '    guard !references.contains(where: { VisualGramLocalAppearance.isLocalReference($0) }) else { return .complete() }\n')
     signature = 'func _internal_craftStarGift(account: Account, references: [StarGiftReference]) -> Signal<ProfileGiftsContext.State.StarGift, CraftStarGiftError> {\n'

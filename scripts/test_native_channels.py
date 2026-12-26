@@ -15,6 +15,18 @@ def source():
     start = appearance.index("    @discardableResult\n    func updateValues(")
     transaction = appearance[start:appearance.index("    public static func chatGiftHash(", start)]
     menu = (native / "VisualGramChannelsMenu.swift").read_text(encoding="utf-8")
+    for required in ("makePeerSelectionController(", ".onlyChannels", "case let .broadcast(",
+                     "ItemListPeerItem(", "ItemListSingleLineInputItem(", "duckGramPostMetricsController(",
+                     "self.store.setProfileChannel(", "self.store.profileChannel(", "duckGramSection("):
+        assert required in menu, required
+    for forbidden in ("UIAlertController(", "engine.peers.update", "engine.peers.set", "engine.messages.",
+                      "engine.payments.", "engine.accountData.", "engine.peers.join"):
+        assert forbidden not in menu, forbidden
+    patch = (native.parent / "scripts/apply_native_channel_chat.py").read_text(encoding="utf-8")
+    for required in ("duckGramPostMetricsController(", "VisualGramActivation.shared.hasAccess",
+                     "message.id.namespace == Namespaces.Message.Cloud", "message.id.peerId == channel.id",
+                     "message.adAttribute == nil", "case .broadcast = channel.info"):
+        assert required in patch, required
     query = menu[menu.index("private enum VisualGramChannelQuery"):menu.index("private enum VisualGramChannelsAction")]
     imports = (native / "VisualGramCollectionImport.swift").read_text(encoding="utf-8")
     start = imports.index("    public static func username(")
@@ -38,6 +50,7 @@ public struct VisualGramGift: Codable, Equatable {
     var counterpartyId: Int64?
     var identifier: String
     var isHistoryOnly: Bool?
+    var savedToProfile: Bool?
     var assetIdentifier: String
     var date: Int32
 }
@@ -59,6 +72,7 @@ public enum EnginePeer {
 public struct VisualGramAppearance: Codable, Equatable {
     var enabled = false
     var gifts: [VisualGramGift] = []
+    var giftPinOrder: [String]?
     var cloudGiftOutbox: [VisualGramGift]?
     var scheduledGifts: [Schedule]?
     var hiddenChatGifts: [String: Set<String>]?
@@ -109,12 +123,44 @@ assert(VisualGramChannelQuery("-1001234567890") == .id(1234567890))
 for invalid in ["0", "-1000000000000", "-1234", "-9223372036854775808", "9223372036854775807", "@bad!"] {
     assert(VisualGramChannelQuery(invalid) == nil)
 }
+assert(VisualGramChannelLink(" https://t.me/Duck_Channel/ ")?.channel == .username("Duck_Channel"))
+assert(VisualGramChannelLink("https://telegram.me/s/Duck_Channel/25?single")?.post == 25)
+assert(VisualGramChannelLink("t.me/c/1234567890/121")?.channel == .id(1234567890))
+assert(VisualGramChannelLink("-1001234567890")?.channel == .id(1234567890))
+assert(VisualGramChannelLink("@Duck_Channel")?.channel == .username("Duck_Channel"))
+for invalid in ["t.me/c/1234567890", "t.me/c/1234567890/-1", "https://other.t.me/Duck_Channel/7",
+                "t.me/Duck_Channel/7?comment=1", "https://example.com/Duck_Channel/7", "t.me/Duck_Channel/0",
+                "t.me/Duck_Channel/2/7", "t.me/Duck_Channel/999999999999999999", "https://t.me/+example"] {
+    assert(VisualGramChannelLink(invalid) == nil, invalid)
+}
+func post(_ input: String) -> Int32? {
+    VisualGramChannelLink.postNumber(input, channelId: 1234567890, usernames: ["Duck_Channel", "Alias"])
+}
+assert(post("27") == 27 && post("t.me/c/1234567890/42") == 42)
+assert(post("https://t.me/duck_CHANNEL/25?single") == 25 && post("t.me/alias/9") == 9)
+assert(post("t.me/c/1234567891/42") == nil && post("t.me/wrong_channel/25") == nil)
+assert(post("0") == nil && post("abc/25") == nil && post("https://t.me/alias/9?thread=1") == nil)
 let account = EnginePeer.Id(1), other = EnginePeer.Id(2)
 let source = EnginePeer.Id(-100123), additional = EnginePeer.Id(-100456), user = EnginePeer.Id(3)
 let initial = VisualGramChannelProperties(title: "Original", about: "Description", username: " @Actual ", subscriberCount: 420)
 let legacy = try JSONDecoder().decode([String: VisualGramAppearance].self, from: Data(#"{"1":{"enabled":true,"gifts":[]}}"#.utf8))
 assert(legacy["1"]?.visualChannels == nil, "legacy channel field must remain absent")
 let store = VisualGramLocalAppearance(legacy)
+private func submit(_ metric: VisualGramMetric, _ values: [String]) -> Bool {
+    metric.save(values, store: store, account: account, source: source, initial: initial)
+}
+assert(!submit(.subscribers, ["+5"]) && !submit(.subscribers, ["2147483648"]))
+assert(!submit(.boosts, ["20", "101"]) && !submit(.boosts, ["999"]))
+assert(!submit(.post(4), ["7", "🔥", ""]) && !submit(.post(4), ["", "", "4"]))
+assert(submit(.subscribers, ["10 000"]) && submit(.boosts, ["21", "2"]))
+assert(submit(.post(4), ["0", "🔥", "12"]) && submit(.post(8), ["99", "", ""]))
+assert(VisualGramMetric.subscribers.fields(store.visualChannel(accountId: account, sourcePeerId: source)) == ["10000"])
+assert(VisualGramMetric.post(4).fields(store.visualChannel(accountId: account, sourcePeerId: source)) == ["0", "🔥", "12"])
+assert(submit(.post(4), ["", "", ""]) && submit(.boosts, ["", ""]))
+assert(VisualGramMetric.post(8).fields(store.visualChannel(accountId: account, sourcePeerId: source)) == ["99", "", ""])
+assert(submit(.post(8), ["", "", ""]) && submit(.subscribers, [""]))
+assert(store.visualChannels(accountId: account).isEmpty)
+print("PASS: channel links, native picker and menu guards, per-post isolation, inline edits and resets")
 assert(store.profileChannel(accountId: account) == nil)
 assert(!store.setProfileChannel(accountId: account, channelId: user, replacing: nil))
 assert(store.setProfileChannel(accountId: account, channelId: source, replacing: nil))

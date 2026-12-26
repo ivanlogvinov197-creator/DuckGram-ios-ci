@@ -12,7 +12,9 @@ def source():
     reference = management[management.index("    static func isLocalReference("):management.index("    @discardableResult\n    func updateGift(")]
     trading = (root / "native/VisualGramGiftTrading.swift").read_text(encoding="utf-8")
     ledger = trading[trading.index("    static func recordStarsTransaction("):trading.index("    func localReference(messageId:")]
-    return STUBS + model + STORE + reference + ledger + "}\n" + CHECKS
+    remove = management[management.index("    static func removeGiftData("):management.index("    func reorderGifts(")]
+    actions = management[management.index("    func localCatalogReference("):].split("\n}", 1)[0]
+    return STUBS + model + STORE + reference + ledger + remove + actions + "\n}\n" + CHECKS
 
 
 STUBS = r'''
@@ -79,7 +81,10 @@ public enum ProfileGiftsContext {
     public struct Filters: OptionSet { public let rawValue: Int; public init(rawValue: Int) { self.rawValue = rawValue }; static let displayed = Filters(rawValue: 1); static let hidden = Filters(rawValue: 2); static let unlimited = Filters(rawValue: 4); static let limitedUpgradable = Filters(rawValue: 8); static let limitedNonUpgradable = Filters(rawValue: 16); static let unique = Filters(rawValue: 32) }
     public enum Sorting { case date, value }
     public struct State {
-        public struct StarGift { let gift: SwiftGift; let reference: StarGiftReference?; let owner: EnginePeer.Id; var date: Int32 = 0; var savedToProfile = true; var pinnedToTop = false }
+        public struct StarGift {
+            let gift: SwiftGift; let reference: StarGiftReference?; let owner: EnginePeer.Id; var date: Int32 = 0; var savedToProfile = true; var pinnedToTop = false
+            func withPinnedToTop(_ value: Bool) -> Self { var result = self; result.pinnedToTop = value; return result }
+        }
         var gifts: [StarGift] = []; var filteredGifts: [StarGift] = []; var count: Int32? = 0; var filter: Filters = [.displayed, .hidden]; var sorting: Sorting = .date
     }
 }
@@ -92,14 +97,27 @@ public extension VisualGramGift {
 '''
 
 STORE = r'''
+public struct PeerEmojiStatus: Codable {
+    public enum Content: Codable { case starGift(Int64, Int64, String, String, Int64, Int32, Int32, Int32, Int32) }
+    var content: Content
+}
 public struct VisualGramAppearance: Codable {
+    var enabled = true
     var gifts: [VisualGramGift] = []
+    var giftOrder: [String]?
+    var giftPinOrder: [String]?
+    var gramCardGiftIds: [String]?
+    var gramCardPlacements: [String: Int]?
+    var gramCardBackgroundId: String?
+    var overridesEmojiStatus = false
+    var emojiStatus: PeerEmojiStatus?
     var stars: Int64? = 25
     var starsHistory: [VisualGramGift.StarsTransaction]?
 }
 public final class VisualGramLocalAppearance {
     var values: [Int64: VisualGramAppearance] = [:]
     var rejectWrite = false
+    func snapshotValues() -> [String: VisualGramAppearance] { Dictionary(uniqueKeysWithValues: values.map { (String($0.key), $0.value) }) }
     func updateValues(_ change: (inout [String: VisualGramAppearance]) -> Void) -> Bool {
         var copy = Dictionary(uniqueKeysWithValues: values.map { (String($0.key), $0.value) })
         change(&copy)
@@ -179,6 +197,52 @@ assert(store.values[10]?.starsHistory?.first?.title == "Улучшение по�
 let data = try JSONEncoder().encode(store.values)
 store.values = try JSONDecoder().decode([Int64: VisualGramAppearance].self, from: data)
 assert(store.localGift(accountId: viewer, reference: reference)?.gift == upgraded.gift, "upgrade lost after restart")
+assert(!store.deleteLocalOrdinaryGift(accountId: owner, reference: reference), "stale ordinary card removed an NFT")
+if case let .unique(collectible) = upgraded.gift {
+    let catalog = VisualGramLocalAppearance()
+    catalog.values[20] = .init(gifts: [upgraded])
+    assert(catalog.localCatalogReference(collectible) == nil, "same slug belonging to another account")
+    catalog.values[10] = .init(gifts: [upgraded])
+    assert(catalog.localCatalogReference(collectible) == reference)
+}
+do {
+    let local = VisualGramLocalAppearance()
+    let heart = StarGift.Gift(id: 99, title: "Heart", availability: nil, releasedBy: nil)
+    var first = VisualGramGift(gift: .generic(heart), counterpartyId: 30, date: 100, text: "")
+    first.localIdentifier = "first"
+    var second = first
+    second.localIdentifier = "second"
+    let ref = first.reference(accountId: owner)
+    let real = StarGiftReference.message(messageId: .init(peerId: owner, namespace: 0, id: first.localReferenceId))
+    local.values[10] = .init(gifts: [first, second], giftOrder: ["first", "second"], gramCardGiftIds: ["first", "second"], gramCardBackgroundId: "first")
+    local.values[20] = .init(gifts: [first])
+    assert(!local.deleteLocalOrdinaryGift(accountId: owner, reference: real))
+    assert(!local.deleteLocalOrdinaryGift(accountId: viewer, reference: ref))
+    assert(!local.deleteLocalOrdinaryGift(accountId: owner, reference: ref, expectedIdentifier: "second"))
+    assert(!local.deleteLocalOrdinaryGift(accountId: owner, reference: ref, expectedGiftId: 12))
+    local.values[10]?.gifts.append(first)
+    assert(!local.deleteLocalOrdinaryGift(accountId: owner, reference: ref), "ambiguous reference")
+    local.values[10]?.gifts.removeLast()
+    local.values[10]?.gifts[0].isHistoryOnly = true
+    assert(!local.deleteLocalOrdinaryGift(accountId: owner, reference: ref))
+    local.values[10]?.gifts[0].isHistoryOnly = false
+    local.values[10]?.gifts[0].direction = .sent
+    assert(!local.deleteLocalOrdinaryGift(accountId: owner, reference: ref))
+    local.values[10]?.gifts[0].direction = .received
+    local.rejectWrite = true
+    assert(!local.deleteLocalOrdinaryGift(accountId: owner, reference: ref))
+    assert(local.values[10]?.gifts.count == 2)
+    local.rejectWrite = false
+    assert(local.deleteLocalOrdinaryGift(accountId: owner, reference: ref, expectedIdentifier: "first", expectedGiftId: 99))
+    assert(!local.deleteLocalOrdinaryGift(accountId: owner, reference: ref))
+    local.values = try JSONDecoder().decode([Int64: VisualGramAppearance].self, from: JSONEncoder().encode(local.values))
+    let saved = local.appearance(accountId: owner)
+    assert(saved.gifts.map { $0.identifier } == ["second"] && saved.giftOrder == ["second"])
+    assert(saved.gramCardGiftIds == ["second"] && saved.gramCardBackgroundId == nil)
+    assert(local.appearance(accountId: viewer).gifts.count == 1)
+    assert(saved.stars == 25 && saved.starsHistory == nil)
+    print("PASS: ordinary gift removal, duplicate copies, account, real reference, stale card, write failure and restart")
+}
 var combinations = Set<String>()
 for _ in 0..<100 {
     store.values[10] = .init(gifts: [original])

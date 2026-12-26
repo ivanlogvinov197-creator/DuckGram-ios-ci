@@ -38,6 +38,27 @@ assert(VisualGramGift.validTonOwnerAddress(demoAddress))
 assert(!VisualGramGift.validTonOwnerAddress(String(demoAddress.dropLast()) + "a"))
 assert(VisualGramGift.validTonOwnerAddress("-1:" + String(repeating: "0", count: 64)))
 assert(!VisualGramGift.validTonOwnerAddress("0:abc"))
+do {
+    for name in ["duck.ton", "DuCk.TON", "my-duck7.ton", "a.duck.ton", String(repeating: "a", count: 122) + ".ton"] {
+        precondition(VisualGramGift.validTonOwnerAddress(name))
+    }
+    let invalid = ["abc.ton", ".ton", "duck..ton", ".duck.ton", "duck.ton.", "-duck.ton", "duck-.ton", "duck_me.ton",
+                   "duck.ton.evil", "https://duck.ton", "duck.ton/path", "duck.ton\n", "duсk.ton", String(repeating: "a", count: 123) + ".ton"]
+    for name in invalid { precondition(!VisualGramGift.validTonOwnerAddress(name)) }
+    let editor = VisualGramLocalAppearance()
+    editor.values["10"] = .init(enabled: true, gifts: [first])
+    func editOwner(_ owner: String) -> Bool {
+        editor.editGiftDetails(accountId: a, targetPeerId: a, identifier: first.identifier, history: false,
+            counterpartyId: first.counterpartyId, date: first.date, text: first.text, tonOwnerAddress: owner)
+    }
+    precondition(editOwner("Duck.TON") && !editOwner("duck..ton"))
+    let saved = try! JSONEncoder().encode(editor.values["10"]!)
+    let restored = try! JSONDecoder().decode(VisualGramAppearance.self, from: saved)
+    precondition(restored.gifts.first?.tonOwnerAddress == "duck.ton")
+    precondition(editOwner(demoAddress) && editor.values["10"]!.gifts[0].tonOwnerAddress == demoAddress)
+    precondition(editOwner("") && editor.values["10"]!.gifts[0].tonOwnerAddress == nil)
+    print("PASS TON DNS owner validation, edit, persistence and reset")
+}
 for baseNumber: Int64 in [1, 900] {
     let test = VisualGramLocalAppearance()
     let gifts = [baseNumber + 4, baseNumber, baseNumber + 2].map { VisualGramGift(gift: .unique(nft($0)), counterpartyId: nil, date: 90, text: "") }
@@ -111,6 +132,10 @@ for sellerId in [b, c] {
     gramMarket.values[String(sellerId.toInt64())] = .init(enabled: true, gifts: [listed], stars: 0)
     gramMarket.values[String(sellerId.toInt64())]?.grams = 0
 }
+let originalB = gramMarket.values["20"]!.gifts
+assert(gramMarket.buyLocalGiftWithGrams(accountId: a, recipientPeerId: b, gift: nft(25, grams: 1_250_000_000, ownerId: c), price: 1_250_000_000, requireListing: true, now: 399) == .unavailable)
+assert(gramMarket.values["20"]!.gifts == originalB && gramMarket.values["10"]!.grams == 2_500_000_000 && gramMarket.values["30"]!.grams == 0)
+assert(gramMarket.values["10"]!.gramHistory == nil && gramMarket.values["30"]!.gramHistory == nil)
 assert(gramMarket.buyLocalGiftWithGrams(accountId: a, recipientPeerId: a, gift: nft(25, grams: 1_250_000_000, ownerId: c), price: 1_250_000_000, requireListing: true, now: 400) == .success)
 assert(gramMarket.appearance(accountId: a).grams == 1_250_000_000 && gramMarket.appearance(accountId: b).grams == 0 && gramMarket.appearance(accountId: c).grams == 1_250_000_000)
 assert(gramMarket.appearance(accountId: a).stars == 100)
@@ -258,6 +283,21 @@ repairStore.updateLocalCraftMetadata(accountId: a, reference: legacyLocal.refere
 assert(repairStore.appearance(accountId: a).gifts[0].identifier == legacyLocal.identifier)
 assert(repairStore.appearance(accountId: a).gifts[0].text == "kept" && repairStore.appearance(accountId: a).gifts[0].craftChance == 220)
 if case let .unique(repaired) = repairStore.appearance(accountId: a).gifts[0].gift { assert(repaired.id == legacyUpgrade.id && repaired.slug == upgradedCollection.slug) }
+do {
+    var other = legacyLocal
+    other.localIdentifier = "another-legacy-gift"
+    let batch = VisualGramLocalAppearance()
+    batch.values["10"] = .init(enabled: true, gifts: [legacyLocal, other])
+    batch.updateLocalCraftBatch(accountId: a, updates: [legacyLocal, other].map { ($0.reference(accountId: a), upgradedCollection) })
+    let result = batch.appearance(accountId: a).gifts
+    assert(result[0].craftChance == 220 && result[1].craftChance == nil)
+    assert(result[0].assetIdentifier != result[1].assetIdentifier, "two repairs claimed the same slug")
+    var occupied = upgradedLocal
+    occupied.isCrafted = true
+    batch.values["10"] = .init(enabled: true, gifts: [legacyLocal, occupied])
+    batch.updateLocalCraftMetadata(accountId: a, reference: legacyLocal.reference(accountId: a), gift: upgradedCollection)
+    assert(batch.appearance(accountId: a).gifts[0].craftChance == nil, "a crafted collectible must still block duplicates")
+}
 var resetCard = VisualGramAppearance(enabled: true, gifts: [first], stars: 123)
 resetCard.grams = 999; resetCard.gramCardGiftIds = [first.identifier]; resetCard.gramCardBackgroundId = first.identifier
 resetCard.gramCardPlacements = [first.identifier: .init(x: 50, y: 50)]
@@ -267,7 +307,67 @@ assert(resetCard.gramCardGiftIds == [] && resetCard.gramCardBackgroundId == nil 
 var secondCopy = first; secondCopy.localIdentifier = "another-copy"
 assert(VisualGramLocalAppearance.cardStickerAddress(first) != VisualGramLocalAppearance.cardStickerAddress(secondCopy), "two local copies shared sticker hit-test identity")
 
+let cardStore = VisualGramLocalAppearance()
+var manualCardGift = VisualGramGift(gift: .unique(nft(550, custom: true)), counterpartyId: nil, date: 50, text: "")
+var historyCardGift = secondCopy
+historyCardGift.localIdentifier = "past"
+historyCardGift.isHistoryOnly = true
+var sentCardGift = first
+sentCardGift.direction = .sent
+sentCardGift.localIdentifier = "sent"
+resetCard.gifts = [first, secondCopy, manualCardGift, historyCardGift, sentCardGift]
+cardStore.values["10"] = resetCard
+let spot = VisualGramGift.CardPlacement(x: 28, y: 71, scale: 0.68, angle: -35)
+let normalItem = (address: VisualGramLocalAppearance.cardStickerAddress(first), placement: spot, background: false)
+let manualItem = (address: VisualGramLocalAppearance.cardStickerAddress(manualCardGift), placement: spot, background: true)
+let copyItem = (address: VisualGramLocalAppearance.cardStickerAddress(secondCopy), placement: spot, background: true)
+assert(cardStore.saveGramCard(accountId: a, stickers: [normalItem, manualItem]))
+let cardSnapshot = cardStore.appearance(accountId: a)
+assert(cardSnapshot.gramCardGiftIds == [first.identifier, manualCardGift.identifier])
+var selection = cardSnapshot
+selection.gramCardGiftIds = [manualCardGift.identifier, "missing", historyCardGift.identifier, sentCardGift.identifier, first.identifier]
+assert(VisualGramLocalAppearance.selectedGramCardGifts(in: selection).map { $0.identifier } == [manualCardGift.identifier, first.identifier])
+selection.gramCardGiftIds = Array(repeating: first.identifier, count: 10) + [manualCardGift.identifier]
+assert(VisualGramLocalAppearance.selectedGramCardGifts(in: selection).map { $0.identifier } == Array(repeating: first.identifier, count: 10))
+let craftSlots = [manualCardGift, first, secondCopy].map { $0.reference(accountId: a) }
+let indexes = VisualGramLocalAppearance.craftInputPositions(accountId: a, gifts: selection.gifts, references: craftSlots)
+assert(craftSlots.compactMap { indexes[$0] } == [2, 0, 1])
+assert(VisualGramLocalAppearance.craftInputPositions(accountId: b, gifts: selection.gifts, references: craftSlots).isEmpty)
+assert(cardSnapshot.gramCardBackgroundId == manualCardGift.identifier && cardSnapshot.gramCardPlacements?[first.identifier] == spot)
+assert(!cardStore.saveGramCard(accountId: a, stickers: [manualItem, copyItem]))
+assert(!cardStore.saveGramCard(accountId: a, stickers: [normalItem, normalItem]))
+assert(!cardStore.saveGramCard(accountId: b, stickers: [manualItem]))
+for stale in [historyCardGift, sentCardGift] {
+    assert(!cardStore.saveGramCard(accountId: a, stickers: [normalItem, (VisualGramLocalAppearance.cardStickerAddress(stale), spot, true)]))
+}
+assert(cardStore.appearance(accountId: a).gramCardBackgroundId == manualCardGift.identifier)
+assert(cardStore.saveGramCard(accountId: a, stickers: [copyItem, normalItem]))
+assert(cardStore.appearance(accountId: a).gramCardBackgroundId == secondCopy.identifier)
+cardStore.values["10"]?.gifts.removeAll { $0.identifier == manualCardGift.identifier }
+assert(!cardStore.saveGramCard(accountId: a, stickers: [manualItem]))
+assert(cardStore.saveGramCard(accountId: a, stickers: []))
+assert(cardStore.appearance(accountId: a).gramCardBackgroundId == nil && cardStore.appearance(accountId: a).grams == 999)
+
 let addressA = VisualGramLocalAppearance.visualWalletAddress(peerId: a)
+do {
+    let custom = VisualGramLocalAppearance()
+    assert(!custom.setGramAddress(target: a, input: "duck.ton"))
+    assert(VisualGramGift.validTonOwnerAddress("duck.ton"))
+    assert(!custom.setGramAddress(target: a, input: String(demoAddress.dropLast()) + "a"))
+    assert(custom.setGramAddress(target: a, input: " " + demoAddress + " "))
+    assert(custom.addGramEntry(target: a, amount: 10, comment: "hello", date: 12))
+    assert(!custom.addGramEntry(target: a, amount: -11, comment: "", date: 13))
+    assert(!custom.addGramEntry(target: a, amount: Int64.max, comment: "", date: 13))
+    let state = custom.appearance(accountId: a)
+    assert(VisualGramLocalAppearance.displayedGramAddress(peerId: a, appearance: state) == demoAddress)
+    assert(VisualGramLocalAppearance.visualWalletPeer(address: demoAddress) == nil)
+    assert(custom.appearance(accountId:b).gramDisplayAddress == nil)
+    assert(custom.setGramAddress(target: a, input: ""))
+    let reset = custom.appearance(accountId:a)
+    assert(VisualGramLocalAppearance.displayedGramAddress(peerId: a, appearance: reset) == addressA)
+    assert(reset.grams == 10 && reset.gramHistory?.count == 1)
+    print("PASS GRAM: wallet address, DNS exclusion, account isolation, reset, history")
+}
 let addressB = VisualGramLocalAppearance.visualWalletAddress(peerId: b)
 assert(addressA != addressB && addressA.hasPrefix("UQ") && addressA.utf8.count == 48)
 assert(addressA.range(of: "^[A-Za-z0-9_-]{48}$", options: .regularExpression) != nil)

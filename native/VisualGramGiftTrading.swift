@@ -1,6 +1,11 @@
 import Foundation
 import CryptoKit
 
+public func duckGramPublicGiftSlug(title: String, number: Int32) -> String {
+    let stem = title.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+    return stem + "-" + String(number)
+}
+
 public enum VisualGramGiftPurchaseResult: Equatable {
     case success, insufficientBalance, unavailable, priceChanged, invalid
 }
@@ -49,24 +54,22 @@ public extension VisualGramLocalAppearance {
         return nil
     }
 
-    func localGiftLink(accountId: EnginePeer.Id, reference: StarGiftReference?) -> String? {
-        guard case let .message(id) = reference, let local = self.localGift(accountId: accountId, reference: reference),
-              case .unique = local.gift else { return nil }
-        var owner = id.peerId
-        var gift = local
-        if local.direction == .sent, let recipient = local.counterpartyId {
-            owner = EnginePeer.Id(recipient)
-            let receivedGifts = self.appearance(accountId: accountId, targetPeerId: owner).gifts.filter {
-                $0.direction == .received && $0.isHistoryOnly != true
-            }
-            guard let received = receivedGifts.first(where: { $0.identifier == local.identifier })
-                    ?? receivedGifts.first(where: { $0.assetIdentifier == local.assetIdentifier }) else { return nil }
-            gift = received
+    // Use the displayed collectible even when the sender has no local copy of the recipient's profile.
+    static func localGiftLink(_ gift: StarGift.UniqueGift) -> String? {
+        guard gift.number > 0 else { return nil }
+        let parts = gift.slug.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let slug: String
+        if parts.count == 2, !parts[0].isEmpty, parts[0].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }),
+           parts[1] == String(gift.number) {
+            slug = gift.slug
+        } else {
+            slug = duckGramPublicGiftSlug(title: gift.title, number: gift.number)
+            guard !slug.hasPrefix("-") else { return nil }
         }
-        guard gift.direction == .received, gift.isHistoryOnly != true else { return nil }
-        return "https://t.me/nft/" + Self.localGiftSlug(owner: owner, gift: gift)
+        return "https://t.me/nft/" + slug
     }
 
+    // Read compatibility only for previously copied DuckGram_ links.
     private static func localGiftSlug(owner: EnginePeer.Id, gift: VisualGramGift) -> String {
         let identity = Data("\(owner.toInt64()):\(gift.identifier)".utf8)
         let digest = SHA256.hash(data: identity).map { String(format: "%02x", $0) }.joined()
@@ -97,7 +100,47 @@ public extension VisualGramLocalAppearance {
         return true
     }
 
+    // An existing copy can have its own pins, caption, collection and receipt.
+    // Check all incoming assets under the same lock before making any debit.
+    internal static func acceptsLocalNFTs(_ assets: Set<String>, in recipient: VisualGramAppearance?) -> Bool {
+        guard let recipient else { return true }
+        return !recipient.gifts.contains { gift in
+            guard gift.direction == .received, gift.isHistoryOnly != true, case .unique = gift.gift else { return false }
+            return assets.contains(gift.assetIdentifier.lowercased())
+        }
+    }
+
     // All ownership, history and balance changes are committed under the store's lock.
+    func transferSelectedNFTs(accountId: EnginePeer.Id, identifiers: Set<String>, recipient: EnginePeer.Id, now: Int32) -> Bool {
+        guard !identifiers.isEmpty, accountId != recipient, recipient.namespace == Namespaces.Peer.CloudUser else { return false }
+        let (fee, overflow) = Self.localGiftTransferStars.multipliedReportingOverflow(by: Int64(identifiers.count))
+        guard !overflow else { return false }
+        var transferred = false
+        let saved = self.updateValues { values in
+            let key = String(accountId.toInt64())
+            guard var owner = values[key], owner.enabled, let balance = owner.stars, balance >= fee else { return }
+            let indices = owner.gifts.indices.filter { identifiers.contains(owner.gifts[$0].identifier) }
+            guard indices.count == identifiers.count,
+                  Set(indices.map { owner.gifts[$0].identifier }) == identifiers else { return }
+            var assets = Set<String>()
+            for i in indices {
+                let gift = owner.gifts[i]
+                guard gift.direction == .received, gift.isHistoryOnly != true,
+                      case .unique = gift.gift, assets.insert(gift.assetIdentifier.lowercased()).inserted else { return }
+            }
+            guard Self.acceptsLocalNFTs(assets, in: values[String(recipient.toInt64())]) else { return }
+            owner.stars = balance - fee
+            Self.recordStarsTransaction(value: &owner, amount: -fee, kind: .transfer, peerId: recipient, gift: indices.count == 1 ? owner.gifts[indices[0]].gift : nil, now: now)
+            values[key] = owner
+            // moveLocalGift leaves history at the old index and appends the outgoing record.
+            for i in indices {
+                Self.moveLocalGift(values: &values, ownerId: accountId, index: i, recipientId: recipient, now: now)
+            }
+            transferred = true
+        }
+        return saved && transferred
+    }
+
     @discardableResult
     func transferLocalGift(accountId: EnginePeer.Id, reference: StarGiftReference?, recipientPeerId: EnginePeer.Id, now: Int32) -> Bool {
         guard Self.isLocalReference(reference), case let .message(id) = reference,
@@ -108,10 +151,11 @@ public extension VisualGramLocalAppearance {
         let saved = self.updateValues { values in
             let key = String(accountId.toInt64())
             let source = String(id.peerId.toInt64())
-            guard values[source]?.enabled == true,
-                  let index = values[source]?.gifts.firstIndex(where: { $0.reference(accountId: id.peerId) == reference }),
-                  let local = values[source]?.gifts[index], local.direction == .received,
-                  local.isHistoryOnly != true, case .unique = local.gift else { return }
+            guard let profile = values[source], profile.enabled,
+                  let index = Self.uniqueLocalGiftIndex(in: profile.gifts, owner: id.peerId, reference: reference) else { return }
+            let local = profile.gifts[index]
+            guard local.direction == .received, local.isHistoryOnly != true, case .unique = local.gift,
+                  Self.acceptsLocalNFTs([local.assetIdentifier.lowercased()], in: values[String(recipientPeerId.toInt64())]) else { return }
             guard var owner = values[key], owner.enabled, let balance = owner.stars, balance >= Self.localGiftTransferStars else { return }
             owner.stars = balance - Self.localGiftTransferStars
             Self.recordStarsTransaction(value: &owner, amount: -Self.localGiftTransferStars, kind: .transfer, peerId: recipientPeerId, gift: local.gift, now: now)
@@ -129,14 +173,17 @@ public extension VisualGramLocalAppearance {
               self.canManageLocalGift(accountId: accountId, reference: reference),
               case .unique = self.localGift(accountId: accountId, reference: reference)?.gift else { return false }
         var changed = false
-        self.updateValues { values in
+        let saved = self.updateValues { values in
             let key = String(accountId.toInt64())
-            guard let index = values[key]?.gifts.firstIndex(where: { $0.reference(accountId: accountId) == reference && $0.direction == .received && $0.isHistoryOnly != true }) else { return }
+            guard let profile = values[key], profile.enabled,
+                  let index = Self.uniqueLocalGiftIndex(in: profile.gifts, owner: accountId, reference: reference),
+                  profile.gifts[index].direction == .received, profile.gifts[index].isHistoryOnly != true,
+                  case .unique = profile.gifts[index].gift else { return }
             values[key]?.gifts[index].resaleStars = currency == .stars ? price : nil
             values[key]?.gifts[index].resaleGrams = currency == .ton ? price : nil
             changed = true
         }
-        return changed
+        return saved && changed
     }
 
     internal static func localGiftSeller(values: [String: VisualGramAppearance], gift: StarGift.UniqueGift) -> (EnginePeer.Id, Int)? {
@@ -162,7 +209,8 @@ public extension VisualGramLocalAppearance {
             guard balance >= price else { result = .insufficientBalance; return }
             let seller = Self.localGiftSeller(values: values, gift: gift)
             if let (sellerId, index) = seller {
-                guard sellerId != accountId, sellerId != recipientPeerId else { return }
+                guard sellerId != accountId, sellerId != recipientPeerId,
+                      Self.acceptsLocalNFTs(["unique:" + gift.slug.lowercased()], in: values[String(recipientPeerId.toInt64())]) else { return }
                 let sellerKey = String(sellerId.toInt64())
                 guard values[sellerKey]?.gifts[index].resaleStars == price else { result = .priceChanged; return }
                 let (newBalance, overflow) = (values[sellerKey]?.stars ?? 0).addingReportingOverflow(price)
@@ -309,12 +357,13 @@ public extension VisualGramLocalAppearance {
             owner.emojiStatus = nil
         }
         owner.gramCardGiftIds?.removeAll { $0 == original.identifier }
+        owner.giftOrder?.removeAll { $0 == original.identifier }
+        if case let .unique(nft) = original.gift { owner.giftPinOrder?.removeAll { $0 == "local:" + nft.slug } }
         owner.gramCardPlacements?.removeValue(forKey: original.identifier)
         if owner.gramCardBackgroundId == original.identifier { owner.gramCardBackgroundId = nil }
         values[ownerKey] = owner
         var target = values[targetKey] ?? VisualGramAppearance()
         target.enabled = true
-        target.gifts.removeAll { $0.direction == .received && $0.isHistoryOnly != true && $0.assetIdentifier == original.assetIdentifier }
         var received = original
         received.tonOwnerAddress = nil
         received.localIdentifier = original.identifier

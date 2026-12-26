@@ -4,6 +4,31 @@ from prepare_native import replace
 
 
 def apply_channel_chat(root):
+    menu = root / "submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift"
+    replace(menu, "import ChatPresentationInterfaceState\n", "import ChatPresentationInterfaceState\nimport PeerInfoScreen\n")
+    replace(menu, "                actions.context = self.context\n", """                if VisualGramActivation.shared.hasAccess,
+                   let channel = self.presentationInterfaceState.renderedPeer?.chatMainPeer as? TelegramChannel,
+                   case .broadcast = channel.info, message.id.peerId == channel.id,
+                   message.id.namespace == Namespaces.Message.Cloud, message.id.id > 0,
+                   message.adAttribute == nil, !message.media.contains(where: { $0 is TelegramMediaAction }) {
+                    let postId = message.id.id
+                    let metrics = ContextMenuItem.action(ContextMenuActionItem(text: "Статистика DuckGram", icon: { theme in
+                        UIImage(systemName: "chart.bar.fill")?.withTintColor(theme.contextMenu.primaryColor, renderingMode: .alwaysOriginal)
+                    }, action: { [weak self] _, finish in
+                        finish(.default)
+                        guard let self, self.chatLocation.peerId == channel.id,
+                              let editor = duckGramPostMetricsController(context: self.context, peer: .channel(channel), post: postId) else { return }
+                        self.push(editor)
+                    }))
+                    switch actions.content {
+                    case let .list(list): actions.content = .list(list + [metrics])
+                    case let .twoLists(first, second): actions.content = .twoLists(first, second + [metrics])
+                    case .custom: break
+                    }
+                }
+                actions.context = self.context
+""")
+
     title_sources = root / "submodules/TelegramUI/Components/ChatTitleView/Sources"
     for filename, indent, account, strings, color in (
         (

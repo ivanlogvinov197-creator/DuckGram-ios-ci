@@ -80,7 +80,7 @@ def apply_polish(root, project):
     end = text.index('        private func proceedWithStarGift()', start)
     part = text[start:end]
     part = part.replace('let commit: (StarGiftUpgradePreview?) -> Void = { [weak self, weak controller] preview in', 'let commit: (StarGiftUpgradePreview?, StarGift.UniqueGift?) -> Void = { [weak self, weak controller] preview, template in')
-    part = part.replace('now: Int32(clamping: Int64(Date().timeIntervalSince1970)))', 'now: Int32(clamping: Int64(Date().timeIntervalSince1970)), upgradeTemplate: template)')
+    part = part.replace('now: context.account.network.getApproximateRemoteTimestamp())', 'now: context.account.network.getApproximateRemoteTimestamp(), upgradeTemplate: template)')
     part = part.replace('let _ = (context.engine.payments.starGiftUpgradePreview(giftId: gift.id) |> take(1) |> deliverOnMainQueue).start(next: commit)', '''let _ = (combineLatest(context.engine.payments.starGiftUpgradePreview(giftId: gift.id), visualGramGiftCollectionSample(account: context.account, giftId: gift.id)) |> take(1) |> deliverOnMainQueue).start(next: { preview, template in
                     guard template != nil else { commit(nil, nil); return }
                     commit(preview, template)

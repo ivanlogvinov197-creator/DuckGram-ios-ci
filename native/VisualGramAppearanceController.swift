@@ -6,6 +6,7 @@ import TelegramCore
 import TelegramPresentationData
 import PresentationDataUtils
 import ItemListUI
+import ItemListPeerItem
 import AccountContext
 import GiftOptionsScreen
 import GiftViewScreen
@@ -25,7 +26,7 @@ private enum VisualGramGuide {
         Три раза подряд нажми на вкладку «Чаты». Выбери «Мой профиль», «Подарки и NFT», «Деньги» или «Каналы». Руководство и сброс оформления находятся в разделе DuckGram.
 
         «Каналы»
-        Укажи @юзернейм или ID канала, чтобы задать количество подписчиков или добавить канал в профиль.
+        Выбери канал из списка чатов или укажи @юзернейм, ссылку или ID. В карточке канала можно настроить подписчиков, бусты, публикации и оформление, а также добавить канал в профиль.
 
         DuckGram → Активация
         Проверь срок доступа или введи код. Пока доступ не куплен, кнопки пробного дня и покупки находятся внизу меню.
@@ -40,7 +41,7 @@ private enum VisualGramGuide {
         Подарки и NFT → Добавить себе или Отправить подарок
         Выбери обычный подарок, NFT по ссылке или создание NFT. Заполни «От кого» и «Кому». Для себя можно указать «Я». При добавлении без отправителя оставь поле пустым.
 
-        Для обычных подарков можно указать количество. Для NFT по ссылке вставь до 100 ссылок через пробел или с новой строки. При создании NFT выбери подарок в каталоге и настрой модель, фон и узор. Пустой номер выбирается случайно при каждой отправке.
+        Для обычных подарков можно указать количество и интервал между ними до секунды. Для NFT можно указать адрес TON или домен .ton. Для NFT по ссылке вставь до 100 ссылок через пробел или с новой строки. При создании NFT выбери подарок в каталоге и настрой модель, фон и узор. Пустой номер выбирается случайно при каждой отправке.
 
         «Дата» задаёт точное время. «Отправить через» отсчитывает интервал с момента нажатия. После отправки форма остаётся заполненной. Чтобы начать заново, нажми «Очистить».
         """),
@@ -67,7 +68,10 @@ private enum VisualGramGuide {
         """),
         ("Мои подарки, история и редакторы", """
         «Мои подарки»
-        Показывает полученные подарки выбранного профиля. Нажатие открывает подарок. Смахивание вправо → «Изменить» открывает отправителя, подпись, дату и время. Смахивание влево → «Удалить» убирает подарок после подтверждения. Для порядка удерживай и перетаскивай значок с полосками справа в строке.
+        Показывает полученные подарки выбранного профиля. Нажатие открывает подарок. Смахивание вправо → «Изменить» открывает отправителя, подпись, дату и время. Смахивание влево → «Удалить» убирает подарок после подтверждения. Для порядка удерживай и перетаскивай значок с полосками справа в строке. Нажми «Выбрать», чтобы переместить или удалить сразу несколько подарков. Свои NFT можно передать одному получателю за звёзды с демобаланса. Чтобы остановить серию, открой её в истории.
+
+        «Мои подарки» → «Telegram»
+        Здесь показаны твои подарки из профиля Telegram. Нажми на подарок или выбери сразу несколько. Скрытие меняет только твой вид профиля в DuckGram. При передаче получатель получает копию в DuckGram. Оригиналы остаются у тебя. Чтобы вернуть подарок, открой «Скрытые» и выбери «Вернуть».
 
         Управление в профиле
         В меню самого подарка доступны подходящие для него действия: показать или скрыть в профиле, закрепить, передать и другие. Состав зависит от типа и состояния подарка. Улучшение доступно только подходящим обычным подаркам; управление коллекциями и оформление NFT — коллекционным подаркам. Если действие требует звёзды, сначала проверь визуальный баланс.
@@ -91,7 +95,7 @@ private enum VisualGramGuide {
 
         «Номер профиля» — настройка отображаемого номера. Для коллекционного +888 можно задать цену и дату. Пустое поле убирает настройку. Номер для входа в Telegram не меняется.
 
-        «Уровень» — редактор рейтинга. Начало уровня задаёт начало полоски, текущие баллы — левое число дроби, порог следующего уровня — правое число и конец полоски. Дни до обновления и будущие баллы управляют отложенным обновлением. Пустое поле уровня возвращает настоящий рейтинг.
+        «Уровень» → укажи текущие баллы или нажми на номер уровня. Границы заполнятся автоматически. Для начисления укажи, сколько баллов добавить и через какое время. «Как в профиле» открывает предпросмотр, «Вернуть рейтинг Telegram» отменяет начисление и убирает оформление.
 
         «Цвета и фон профиля» — оформление выбранного профиля. «Часы работы» — расписание. «Адрес» — отображаемое местоположение.
 
@@ -110,17 +114,14 @@ private enum VisualGramGuide {
         «Баланс GRAM»
         Можно указать дробное число с точкой или запятой, до девяти знаков после разделителя. Изменение создаёт запись в истории GRAM. Пустое поле убирает заданный баланс.
 
-        «Оформить карточку GRAM»
-        Открывает редактор карточки, фона и наклеек. Подробности — в следующем разделе гайда.
-
         Визуальные балансы не пополняют настоящий кошелёк, не оплачивают реальные покупки Telegram и не дают средства для вывода.
         """),
         ("Карточка GRAM и меню «Деньги»", """
-        Редактор карточки
-        «Фон» позволяет выбрать доступный NFT для фона или сбросить фон. «Добавить наклейку» добавляет NFT на карточку. Нажми на наклейку для выбора, перетаскивай её, меняй размер двумя пальцами и поворачивай. «Убрать наклейку» удаляет выбранное оформление. «Сбросить карточку» сбрасывает только её оформление, сохраняя баланс и подарки. «Сохранить» применяет изменения, «Отмена» закрывает редактор без сохранения.
+        Наклейки и фон
+        Открой «Деньги» в настройках Telegram и выбери NFT под карточкой. Перетащи подарок на карточку или открой его и нажми кнопку добавления на карточку. Там же можно применить или убрать цвета подарка. Изменения сохраняются автоматически.
 
         «Деньги»
-        Карточка показывает баланс GRAM и оформление. QR на карточке и «Пополнить» открывают адрес с QR-кодом; адрес можно скопировать. Это демонстрационный адрес. Кнопка «Купить» на этом QR-экране не выполняет покупку.
+        В «Деньги» → GRAM → «Адрес TON» можно задать адрес кошелька без домена .ton. Его покажут карточка и QR-код. Чтобы вернуть исходный адрес, очисти поле. Никому не передавай секретные слова кошелька. Кнопка «Купить» на этом QR-экране отключена.
 
         «Отправить»
         Открывает выбор получателя. Можно выбрать человека, вставить адрес или использовать QR-сканер. Введи сумму, при необходимости комментарий и подтверди. Сканеру нужен доступ к камере. Перевод использует визуальный баланс, а не блокчейн.
@@ -148,7 +149,7 @@ private enum VisualGramGuide {
 }
 
 private struct VisualGramAppearanceEntry: ItemListNodeEntry {
-    enum Kind: Equatable { case toggle(Bool), button(String), destructive, info }
+    enum Kind: Equatable { case toggle(Bool), button(String), destructive, info, profile(EnginePeer) }
     let stableId: Int32
     let section: ItemListSectionId
     let title: String
@@ -160,7 +161,17 @@ private struct VisualGramAppearanceEntry: ItemListNodeEntry {
     }
 
     static func <(lhs: Self, rhs: Self) -> Bool {
-        func rank(_ id: Int32) -> Int32 { id == 27 ? 25 : id }
+        func rank(_ id: Int32) -> Int32 {
+            switch id {
+            case 27: return 25
+            case 38: return 34
+            case 904: return 909
+            case 9914: return 9918
+            case 1000: return 9999
+            case 9918: return 9911
+            default: return id
+            }
+        }
         return lhs.section == rhs.section ? rank(lhs.stableId) < rank(rhs.stableId) : lhs.section < rhs.section
     }
 
@@ -187,7 +198,7 @@ private struct VisualGramAppearanceEntry: ItemListNodeEntry {
         case 11: (symbol, color) = ("phone.fill", .systemGreen)
         case 12: (symbol, color) = ("chart.bar.fill", .systemOrange)
         case 804, 13: (symbol, color) = ("at", .systemBlue)
-        case 803, 14, 33: (symbol, color) = ("paintbrush.fill", .systemPurple)
+        case 803, 14: (symbol, color) = ("paintbrush.fill", .systemPurple)
         case 7: (symbol, color) = ("person.2.fill", .systemBlue)
         case 16: (symbol, color) = ("mappin", .systemRed)
         case 9911: (symbol, color) = ("eye.slash.fill", .systemPurple)
@@ -196,6 +207,10 @@ private struct VisualGramAppearanceEntry: ItemListNodeEntry {
         case 1000, 9918: (symbol, color) = ("key.fill", .systemOrange)
         case 32, 802: (symbol, color) = ("diamond.fill", .systemTeal)
         case 36: (symbol, color) = ("eye.fill", .systemGreen)
+        case 33: (symbol, color) = ("wallet.pass.fill", .systemBlue)
+        case 37: (symbol, color) = ("chart.bar.fill", .systemPurple)
+        case 38: (symbol, color) = ("plus.circle.fill", .systemGreen)
+        case 28: (symbol, color) = ("pin.slash.fill", .systemGray)
         case 31, 9912: (symbol, color) = ("plus.circle.fill", .systemGreen)
         default: (symbol, color) = ("circle.fill", .systemBlue)
         }
@@ -205,6 +220,19 @@ private struct VisualGramAppearanceEntry: ItemListNodeEntry {
     func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
         let actions = arguments as! VisualGramAppearanceActions
         switch self.kind {
+        case let .profile(peer):
+            let data = actions.context.sharedContext.currentPresentationData.with { $0 }
+            return ItemListPeerItem(presentationData: presentationData, systemStyle: .glass,
+                dateTimeFormat: data.dateTimeFormat, nameDisplayOrder: data.nameDisplayOrder,
+                context: actions.context, peer: peer, presence: nil, text: .text(self.title, .secondary),
+                label: .none, editing: ItemListPeerItemEditing(editable: false, editing: false, revealed: nil),
+                switchValue: nil, enabled: true, selectable: true, sectionId: self.section, action: {
+                    DispatchQueue.main.async { [weak actions] in
+                        guard let actions, let source = actions.controller else { return }
+                        actions.context.sharedContext.pushPeerInfoController(context: actions.context, peer: peer,
+                            mode: peer.id == actions.context.account.peerId ? .myProfile : .generic, source: source, push: { [weak source] in source?.push($0) })
+                    }
+                }, setPeerIdWithRevealedOptions: { _, _ in }, removePeer: { _ in })
         case let .toggle(value):
             return ItemListSwitchItem(presentationData: presentationData, icon: self.menuIcon, title: self.title, value: value, sectionId: self.section, style: .blocks, updated: { actions.toggle(self.stableId, value: $0) })
         case let .button(label):
@@ -239,7 +267,7 @@ private final class VisualGramAppearanceActions {
 
     var appearance: VisualGramAppearance { return VisualGramLocalAppearance.shared.appearance(accountId: self.context.account.peerId, targetPeerId: self.targetPeerId) }
     private var scheduledGifts: [VisualGramScheduledGift] {
-        return VisualGramLocalAppearance.shared.pendingScheduledGifts.filter { $0.targetPeerId == self.targetPeerId.toInt64() }.sorted { $0.deliveryDate < $1.deliveryDate }
+        return (VisualGramLocalAppearance.shared.appearance(accountId: self.context.account.peerId).scheduledGifts ?? []).filter { $0.targetPeerId == self.targetPeerId.toInt64() }.sorted { $0.deliveryDate < $1.deliveryDate }
     }
 
     private func presentNative(_ alert: UIAlertController) {
@@ -454,6 +482,13 @@ private final class VisualGramAppearanceActions {
         case 16:
             self.controller?.push(BusinessLocationSetupScreen(context: self.context, initialValue: self.appearance.businessLocation, completion: { _ in }, visualGramTarget: self.targetPeerId))
         case 27: self.openGiftList(history: false)
+        case 28:
+            self.update { value in
+                value.giftPinOrder = nil
+                for i in value.gifts.indices where value.gifts[i].direction == .received && value.gifts[i].isHistoryOnly != true {
+                    value.gifts[i].pinnedToTop = false
+                }
+            }
         case 32:
             self.form(title: "Баланс GRAM", fields: [("GRAM", self.appearance.grams.map { VisualGramLocalAppearance.formatGrams($0) } ?? "")]) { [weak self] values in
                 guard let self, values.count == 1 else { return }
@@ -466,7 +501,30 @@ private final class VisualGramAppearanceActions {
                     $0.grams = balance; $0.gramHistory = history; $0.enabled = true
                 }
             }
-        case 33: self.controller?.push(VisualGramCardEditorController(context: self.context, target: self.targetPeerId))
+        case 33:
+            let target = self.targetPeerId
+            self.form(title: "Адрес TON", fields: [("Адрес кошелька без .ton", self.appearance.gramDisplayAddress ?? "")]) { [weak self] fields in
+                guard let self, let address = fields.first, self.targetPeerId == target, self.canEditSelectedProfile() else { return }
+                guard address.isEmpty || VisualGramLocalAppearance.validGramAddress(address) else {
+                    self.message("Укажи адрес кошелька TON без домена .ton. Оставь поле пустым для сброса."); return
+                }
+                if !VisualGramLocalAppearance.shared.setGramAddress(target: target, input: address) { self.message("Не удалось сохранить адрес.") }
+            }
+        case 37:
+            let account = self.context.account
+            guard self.targetPeerId == account.peerId else { return }
+            let stats = StarsRevenueStatsContext(account: account, peerId: account.peerId, ton: false)
+            self.controller?.push(self.context.sharedContext.makeStarsStatisticsScreen(context: self.context, peerId: account.peerId, revenueContext: stats))
+        case 38:
+            self.form(title: "Операция GRAM", fields: [("GRAM, например +1,5 или -2", ""), ("Комментарий", ""), ("Дата", self.dateFormatter.string(from: Date()))]) { [weak self] fields in
+                guard let self, fields.count == 3, let date = self.dateFormatter.date(from: fields[2]),
+                      let magnitude = VisualGramLocalAppearance.parseGrams(fields[0].hasPrefix("-") || fields[0].hasPrefix("+") ? String(fields[0].dropFirst()) : fields[0]),
+                      magnitude > 0 else { self?.message("Проверь сумму и дату."); return }
+                let delta = fields[0].hasPrefix("-") ? -magnitude : magnitude
+                guard VisualGramLocalAppearance.shared.addGramEntry(target: self.targetPeerId, amount: delta, comment: fields[1], date: Int32(clamping: Int64(date.timeIntervalSince1970))) else {
+                    self.message("Проверь баланс и доступ."); return
+                }
+            }
         case 34: self.openBalanceHistory(.stars)
         case 35: self.openBalanceHistory(.grams)
         case 30:
@@ -549,14 +607,24 @@ private final class VisualGramAppearanceActions {
             if case let .user(user) = peer {
                 if profile, let bot = user.botInfo, !bot.flags.contains(.canEdit) { completion(nil); return }
                 completion(peer)
-            } else if profile, case let .channel(channel) = peer, case .broadcast = channel.info {
+            } else if profile, case .channel = peer {
+                completion(peer)
+            } else if profile, case .legacyGroup = peer {
                 completion(peer)
             } else { completion(nil) }
         }
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let raw = Int64(value), raw > 0 {
-            guard let packed = VisualGramCloudIdentity.localPeerId(accountId: raw) else { completion(nil); return }
-            self.disposables.add((self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: EnginePeer.Id(packed))) |> deliverOnMainQueue).start(next: { peer in
+        if let raw = Int64(value) {
+            let id: EnginePeer.Id
+            if raw > 0, let packed = VisualGramCloudIdentity.localPeerId(accountId: raw) {
+                id = EnginePeer.Id(packed)
+            } else if profile, raw < 0 {
+                let offset: Int64 = 1_000_000_000_000
+                let number = raw < -offset ? -(raw + offset) : -raw
+                guard raw != -offset, (1...0x00ff_ffff_ffff_ffff).contains(number) else { completion(nil); return }
+                id = EnginePeer.Id(namespace: raw < -offset ? Namespaces.Peer.CloudChannel : Namespaces.Peer.CloudGroup, id: ._internalFromInt64Value(number))
+            } else { completion(nil); return }
+            self.disposables.add((self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: id)) |> deliverOnMainQueue).start(next: { peer in
                 finish(peer)
             }))
         } else {
@@ -591,8 +659,19 @@ private final class VisualGramAppearanceActions {
         self.form(title: "Другие профили", fields: [("@юзернейм или ID", "")]) { [weak self] texts in
             guard let self, let input = texts.first, !input.isEmpty else { return }
             self.resolvePerson(input, profile: true) { [weak self] peer in
-                guard let self, let peer else { self?.message("Укажи @юзернейм аккаунта, канала или своего бота. Для поиска по ID открой чат с пользователем."); return }
-                self.controller?.push(duckGramSection(context: self.context, section: 0, target: peer.id, title: peer.compactDisplayTitle))
+                guard let self, let peer else { self?.message("Укажи @юзернейм аккаунта, группы, канала или своего бота. Для поиска по ID сначала открой чат."); return }
+                let groupOnly: Bool
+                switch peer {
+                case .legacyGroup: groupOnly = true
+                case let .channel(channel):
+                    if case .broadcast = channel.info, !peer.isMonoForum {
+                        self.controller?.push(visualGramChannelsMenuController(context: self.context, source: peer.id))
+                        return
+                    }
+                    groupOnly = true
+                default: groupOnly = false
+                }
+                self.controller?.push(duckGramSection(context: self.context, section: 0, target: peer.id, title: peer.compactDisplayTitle, groupOnly: groupOnly))
             }
         }
     }
@@ -615,69 +694,7 @@ private final class VisualGramAppearanceActions {
     }
 
     private func editRating() {
-        let appearance = self.appearance
-        let now = Int64(Date().timeIntervalSince1970)
-        let savedPending = appearance.pendingStarRating
-        let pending = savedPending.flatMap { Int64($0.timestamp) > now ? $0 : nil }
-        let rating = pending == nil ? savedPending?.rating ?? appearance.starRating : appearance.starRating
-        let fields: [(String, String)] = [
-            ("Уровень в профиле. Пустое поле вернёт настоящий рейтинг.", rating.map { String($0.level) } ?? ""),
-            ("Баллы на начало уровня. Отсюда заполняется полоска. Пусто — от нуля.", rating.map { String($0.currentLevelStars) } ?? ""),
-            ("Текущие баллы. Число слева от дроби.", rating.map { String($0.stars) } ?? ""),
-            ("Порог следующего уровня. Число справа от дроби. Пусто — без порога.", rating?.nextLevelStars.map(String.init) ?? ""),
-            ("Через сколько дней обновится рейтинг. 0 — сегодня, пусто — без обновления.", pending.map {
-                let remaining = Int64($0.timestamp) - now
-                return String(remaining < 86400 ? 0 : (remaining + 86399) / 86400)
-            } ?? ""),
-            ("Сколько баллов добавится при обновлении.", pending.flatMap { future in rating.map { String(future.rating.stars - $0.stars) } } ?? "")
-        ]
-        let target = self.targetPeerId
-        self.controller?.push(VisualGramDetailsController(context: self.context, title: "Рейтинг Telegram", fields: fields, date: nil, showFieldLabels: true, save: { [weak self] inputs, _ in
-            guard let self, inputs.count == 6 else { return false }
-            let values = inputs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            if values[0].isEmpty {
-                VisualGramLocalAppearance.shared.update(accountId: self.context.account.peerId, targetPeerId: target) {
-                    $0.starRating = nil
-                    $0.pendingStarRating = nil
-                }
-                return true
-            }
-            let next = Int64(values[3])
-            guard let level = Int32(values[0]), (-1...1_000_000).contains(level),
-                  let stars = Int64(values[2]), stars != Int64.min,
-                  let start = values[1].isEmpty ? min(0, stars) : Int64(values[1]),
-                  start <= stars, values[3].isEmpty || next != nil,
-                  (level < 0 ? stars < 0 && (next.map { $0 <= 0 } ?? true) : start >= 0),
-                  next.map({ $0 > stars }) ?? true else {
-                self.message("Начало уровня должно быть не выше текущих баллов, а следующий порог — выше них. Для отрицательного рейтинга укажи уровень −1 и отрицательные баллы.")
-                return false
-            }
-            var pendingRating: TelegramStarPendingRating?
-            if !values[4].isEmpty || !values[5].isEmpty {
-                guard let days = Int64(values[4]), (0...365).contains(days),
-                      let points = Int32(values[5]), points > 0 else {
-                    self.message("Для обновления укажи срок от 0 до 365 дней и положительное число баллов.")
-                    return false
-                }
-                let (futureStars, overflow) = stars.addingReportingOverflow(Int64(points))
-                let timestamp = Int64(Date().timeIntervalSince1970) + (days == 0 ? 3600 : days * 86400)
-                guard !overflow, let updateTime = Int32(exactly: timestamp) else {
-                    self.message("Проверь баллы и срок обновления.")
-                    return false
-                }
-                let reachedNextLevel = next.map { futureStars >= $0 } ?? false
-                let future = TelegramStarRating(level: reachedNextLevel ? level + 1 : level,
-                    currentLevelStars: reachedNextLevel ? (next ?? start) : start,
-                    stars: futureStars, nextLevelStars: reachedNextLevel ? nil : next)
-                pendingRating = TelegramStarPendingRating(rating: future, timestamp: updateTime)
-            }
-            VisualGramLocalAppearance.shared.update(accountId: self.context.account.peerId, targetPeerId: target) {
-                $0.enabled = true
-                $0.starRating = TelegramStarRating(level: level, currentLevelStars: start, stars: stars, nextLevelStars: next)
-                $0.pendingStarRating = pendingRating
-            }
-            return true
-        }))
+        self.controller?.push(VisualGramRatingEditor(context: self.context, peerId: self.targetPeerId))
     }
 
     private func configureVerification(forceSetup: Bool = false) {
@@ -724,6 +741,11 @@ private final class VisualGramAppearanceActions {
         let form = DuckGramGiftComposer(context: self.context, mode: mode, sending: sending, peer: self.targetPeerId, title: self.targetTitle)
         form.openPicker = { [weak self] form in self?.openGiftPicker(form) }
         form.sendDraft = { [weak self] form in self?.submitGift(form) }
+        form.openHistory = { [weak self] target, series in
+            guard let self else { return }
+            if target == self.targetPeerId { self.openGiftList(history: true) }
+            else { self.showPendingSeries(target: target, id: series) }
+        }
         self.controller?.push(form)
     }
 
@@ -782,6 +804,9 @@ private final class VisualGramAppearanceActions {
         guard !form.recipientName.isEmpty else { form.finish("Укажи получателя."); return }
         guard !form.sending || !form.senderName.isEmpty else { form.finish("Укажи отправителя."); return }
         guard form.mode == .links || form.chosenGift != nil else { form.finish("Сначала выбери подарок."); return }
+        if let address = form.ownerAddress, !VisualGramGift.validTonOwnerAddress(address) {
+            form.finish("Проверь адрес TON или домен .ton."); return
+        }
         guard (1 ... 500).contains(form.giftCount) else { form.finish("За один раз можно добавить от 1 до 500 подарков."); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak form] in
             guard let form, form.activeRequest == token else { return }
@@ -811,10 +836,14 @@ private final class VisualGramAppearanceActions {
                   VisualGramLocalAppearance.shared.canEditProfile(accountId: accountId, targetPeerId: target) else {
                 form.finish("Нельзя изменить этот профиль. Проверь доступ и синхронизацию."); return
             }
-            let time = form.timestamp()
-            let now = Int32(clamping: Int64(Date().timeIntervalSince1970))
-            let delayed = time > now
+            let (time, delayed) = form.deliveryTime()
             let caption = form.giftCaption
+            let address = form.ownerAddress
+            let interval = form.giftInterval
+            let now = Int32(clamping: Int64(Date().timeIntervalSince1970))
+            if interval > 0 && Int64(delayed ? time : now) + Int64(interval * max(0, gifts.count - 1)) >= Int64(Int32.max) {
+                form.finish("Последний подарок выходит за допустимую дату. Уменьши интервал."); return
+            }
             let serialLabel = gifts.first.flatMap { gift -> String? in
                 if case let .unique(nft) = gift, form.mode == .configured { return " #\(nft.number)" }
                 return nil
@@ -825,10 +854,19 @@ private final class VisualGramAppearanceActions {
             let writing = UUID()
             form.activeRequest = writing
             DispatchQueue.global(qos: .userInitiated).async { [weak form, weak self] in
-                let batch = gifts.map { VisualGramGift(gift: $0, counterpartyId: other, direction: direction, date: time, text: caption) }
+                let batch = gifts.map { gift -> VisualGramGift in
+                    var item = VisualGramGift(gift: gift, counterpartyId: other, direction: direction, date: time, text: caption)
+                    if case .unique = gift { item.tonOwnerAddress = address }
+                    return item
+                }
                 let store = VisualGramLocalAppearance.shared
                 let saved: Bool
-                if delayed {
+                let seriesId: String?
+                if interval > 0 {
+                    seriesId = store.startOrdinarySeries(accountId: accountId, targetPeerId: target, gifts: batch, firstDelivery: delayed ? time : nil, interval: interval, now: now)
+                } else { seriesId = nil }
+                if interval > 0 { saved = seriesId != nil }
+                else if delayed {
                     saved = store.scheduleGifts(accountId: accountId, targetPeerId: target, gifts: batch, deliveryDate: time)
                 } else {
                     saved = store.addGifts(accountId: accountId, targetPeerId: target, gifts: batch)
@@ -838,6 +876,7 @@ private final class VisualGramAppearanceActions {
                     guard saved else { form.finish("Не удалось сохранить подарки."); return }
                     let label = delayed ? "Отложено" : (outgoing ? "Отправлено" : "Добавлено")
                     form.finish(label + (batch.count > 1 ? ": \(batch.count)" : serialLabel), success: true)
+                    if let seriesId { form.watchSeries(seriesId, target: target, count: batch.count) }
                     if !delayed && form.view.window != nil { self?.animateGiftDelivery() }
                 }
             }
@@ -1163,11 +1202,21 @@ private final class VisualGramAppearanceActions {
         }, deleteConfirmation: "Запись исчезнет из истории баланса. Сумма на балансе не изменится."))
     }
 
-    private func openGiftList(history: Bool) {
-        guard history else { self.showGiftList(history: false, names: [:]); return }
-        let operations = VisualGramLocalAppearance.giftOperations(in: self.appearance)
-        let ids = Set(operations.flatMap { self.operationParticipants($0).compactMap { $0 } })
-        self.loadOperationNames(ids: ids) { [weak self] names in self?.showGiftList(history: true, names: names) }
+    private func showPendingSeries(target: EnginePeer.Id, id: String) {
+        let account = self.context.account.peerId
+        let queue = VisualGramLocalAppearance.shared.appearance(accountId: account).scheduledGifts ?? []
+        let pending = queue.filter { $0.targetPeerId == target.toInt64() && $0.series?.id == id }
+        guard let series = pending.first?.series, let next = pending.map({ $0.deliveryDate }).min() else { self.message("Серия завершена."); return }
+        let date = DateFormatter.localizedString(from: Date(timeIntervalSince1970: TimeInterval(next)), dateStyle: .short, timeStyle: .medium)
+        let text = "Отправлено \(max(0, series.count - pending.count)) из \(series.count)\nИнтервал · \(series.interval) с\nСледующий · \(date)\n\nПри остановке уже отправленные подарки останутся."
+        let alert = UIAlertController(title: "Серия подарков", message: text, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Закрыть", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Остановить серию", style: .destructive, handler: { [weak self] _ in
+            if !VisualGramLocalAppearance.shared.stopOrdinarySeries(accountId: account, targetPeerId: target, seriesId: series.id) {
+                self?.message("Серия завершена или больше недоступна.")
+            }
+        }))
+        self.presentNative(alert)
     }
 
     private func operationParticipants(_ item: VisualGramGift) -> [Int64?] {
@@ -1190,18 +1239,34 @@ private final class VisualGramAppearanceActions {
         case .craft: return item.operationSucceeded == false ? "Крафт — неудача" : "Крафт"
         case .upgrade: return "Улучшение"
         case .purchase: return "Покупка"
+        case .transfer: return "Передача"
         default: return item.direction == .sent ? "Отправка" : "Получение"
         }
     }
 
-    private func showGiftList(history: Bool, names: [Int64: String]) {
+    private func openGiftList(history: Bool) {
         let target = self.targetPeerId, account = self.context.account.peerId
         let formatter = DateFormatter(); formatter.dateFormat = "dd.MM.yyyy HH:mm:ss"
-        self.controller?.push(VisualGramListController(context: self.context, target: target, title: history ? "История операций" : "Мои подарки", rows: { [weak self] in
+        let browser = DuckGramGiftBrowser(context: self.context, target: target, history: history)
+        browser.resolve = { [weak self] input, completion in self?.resolvePerson(input, completion: completion) }
+        self.controller?.push(VisualGramListController(context: self.context, target: target, title: "Подарки", browser: browser, rows: { [weak self] in
+            if browser.telegram { return browser.telegramRows() }
+            let history = browser.history
             guard let self else { return [] }
             let value = VisualGramLocalAppearance.shared.appearance(accountId: account, targetPeerId: target)
             let gifts = history ? VisualGramLocalAppearance.giftOperations(in: value) : VisualGramLocalAppearance.orderedOwnedGifts(in: value)
-            var rows: [VisualGramListRow] = gifts.map { local in
+            if history {
+                let missing = Set(gifts.flatMap { self.operationParticipants($0).compactMap { $0 } }).subtracting(browser.resolving)
+                if !missing.isEmpty {
+                    browser.resolving.formUnion(missing)
+                    self.loadOperationNames(ids: missing) { [weak browser] loaded in
+                        browser?.names.merge(loaded, uniquingKeysWith: { _, new in new })
+                        browser?.reload()
+                    }
+                }
+            }
+            let names = browser.names
+            let rows: [VisualGramListRow] = gifts.map { local in
                 let title: String
                 switch local.gift { case let .unique(gift): title = "\(gift.title) #\(gift.number)"; case let .generic(gift): title = gift.title ?? "Подарок" }
                 if !history {
@@ -1213,24 +1278,44 @@ private final class VisualGramAppearanceActions {
                     return .init(id: local.identifier, title: "Копирование коллекции", subtitle: "Добавлено: \(count)\(source)\n\(date)", gift: local)
                 }
                 let operation = self.operationTitle(local)
+                if local.operationKind == .transfer, let count = local.operationInputs?.count, count > 1 {
+                    return .init(id: local.identifier, title: "Передача · \(count) " + ((local.operationInputs ?? []).allSatisfy { if case .unique = $0 { return true }; return false } ? "NFT" : "шт."), subtitle: formatter.string(from: Date(timeIntervalSince1970: TimeInterval(local.date))), gift: local)
+                }
                 let people = self.operationParticipants(local)
                 let name: (Int64?) -> String = { id in id.map { names[$0] ?? "ID \($0)" } ?? "Не указан" }
                 let parties = local.operationKind == .craft || local.operationKind == .upgrade ? "" : "\(name(people[0])) → \(name(people[1]))\n"
                 return .init(id: local.identifier, title: operation + " · " + title, subtitle: parties + formatter.string(from: Date(timeIntervalSince1970: TimeInterval(local.date))), gift: local)
             }
-            if history {
-                for pending in VisualGramLocalAppearance.shared.pendingScheduledGifts where pending.targetPeerId == target.toInt64() {
+            guard history else { return rows }
+            let queue = self.scheduledGifts
+            let remaining = Dictionary(grouping: queue.compactMap { $0.series?.id }, by: { $0 })
+            var seen = Set<String>()
+            var scheduled: [VisualGramListRow] = []
+            for item in queue {
+                let date = formatter.string(from: Date(timeIntervalSince1970: TimeInterval(item.deliveryDate)))
+                if let series = item.series {
+                    guard seen.insert(series.id).inserted else { continue }
+                    let sent = max(0, series.count - (remaining[series.id]?.count ?? 0))
+                    scheduled.append(.init(id: "series:" + series.id, title: "Серия · \(sent) из \(series.count)", subtitle: "Интервал · \(series.interval) с\n\(date)", gift: item.gift))
+                } else {
                     let title: String
-                    switch pending.gift.gift { case let .unique(gift): title = "\(gift.title) #\(gift.number)"; case let .generic(gift): title = gift.title ?? "Подарок" }
-                    rows.append(.init(id: "pending:" + pending.id, title: title, subtitle: "Отложено · " + formatter.string(from: Date(timeIntervalSince1970: TimeInterval(pending.deliveryDate))), gift: pending.gift))
+                    switch item.gift.gift { case let .unique(gift): title = "\(gift.title) #\(gift.number)"; case let .generic(gift): title = gift.title ?? "Подарок" }
+                    scheduled.append(.init(id: "pending:" + item.id, title: title, subtitle: date, gift: item.gift))
                 }
             }
-            return rows
-        }, reorder: history ? nil : { ids in VisualGramLocalAppearance.shared.saveGiftOrder(accountId: account, targetPeerId: target, identifiers: ids) }, open: { [weak self] id in
-            guard let self else { return }
-            if history { self.openOperation(id) }
+            return scheduled + rows
+        }, reorder: { ids in VisualGramLocalAppearance.shared.saveGiftOrder(accountId: account, targetPeerId: target, identifiers: ids) }, open: { [weak self] id in
+            guard let self, !browser.telegram, !id.hasPrefix("tg/") else { return }
+            if id.hasPrefix("series:") { self.showPendingSeries(target: target, id: String(id.dropFirst(7))) }
+            else if browser.history { self.openOperation(id) }
             else if let index = self.appearance.gifts.firstIndex(where: { $0.identifier == id }) { self.openGift(index: index) }
-        }, edit: { [weak self] id in self?.editGiftDetails(id: id, history: history) }, delete: { [weak self] id in
+        }, edit: { [weak self] id in
+            guard !browser.telegram, !id.hasPrefix("tg/") else { return }
+            self?.editGiftDetails(id: id, history: browser.history)
+        }, delete: { [weak self] id in
+            guard !browser.telegram, !id.hasPrefix("tg/") else { return }
+            let history = browser.history
+            guard self?.canEditSelectedProfile() == true else { return }
             if id.hasPrefix("pending:") { VisualGramLocalAppearance.shared.cancelScheduledGift(id: String(id.dropFirst(8))) }
             else if history && id.hasPrefix("operation:collection:") {
                 DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -1253,7 +1338,7 @@ private final class VisualGramAppearanceActions {
                 default: self?.message("Операция недоступна или её данные изменились. Ничего не отменено.")
                 }
             } else { VisualGramLocalAppearance.shared.removeLocalGifts(accountId: account, targetPeerId: target, identifiers: [id]) }
-        }, deleteTitle: history ? "Отменить операцию" : "Удалить", deleteConfirmation: history ? "Операция будет отменена: связанные подарки и списания будут восстановлены. Запись исчезнет у всех её участников. Если есть зависимые действия, сначала нужно отменить их." : nil))
+        }))
     }
 
     private func operation(_ id: String, history: Bool) -> VisualGramGift? {
@@ -1285,13 +1370,13 @@ private final class VisualGramAppearanceActions {
                 let preview = VisualGramGift(gift: gift, counterpartyId: nil, date: local.date, text: "")
                 rows.append(.init(id: id, title: title, subtitle: label, gift: preview))
             }
-            for (index, gift) in (local.operationInputs ?? []).enumerated() { addGift(gift, title: local.operationKind == .upgrade ? "До улучшения" : "Использован NFT", id: "input:\(index)") }
+            for (index, gift) in (local.operationInputs ?? []).enumerated() { addGift(gift, title: local.operationKind == .upgrade ? "До улучшения" : (local.operationKind == .transfer ? "Передан NFT" : "Использован NFT"), id: "input:\(index)") }
             if local.operationKind == .craft && local.operationEventId == nil {
                 rows.append(.init(id: "legacy", title: "Старая запись", subtitle: "Полный состав и результат этой операции не сохранялись старой версией.", gift: nil))
                 if local.isCrafted == true { addGift(local.gift, title: "Сохранённый результат", id: "result") }
             } else if local.operationKind == .craft && local.operationSucceeded == false {
                 rows.append(.init(id: "failed", title: "Результат: неудача", subtitle: "Новый NFT не получен. Выбранные подарки израсходованы.", gift: nil))
-            } else { addGift(local.operationResult ?? local.gift, title: local.operationKind == .upgrade ? "После улучшения" : "Результат", id: "result") }
+            } else if local.operationKind != .transfer || (local.operationInputs ?? []).isEmpty { addGift(local.operationResult ?? local.gift, title: local.operationKind == .upgrade ? "После улучшения" : "Результат", id: "result") }
             if !local.text.isEmpty { rows.append(.init(id: "caption", title: "Подпись", subtitle: local.text, gift: nil)) }
             self.controller?.push(VisualGramListController(context: self.context, target: target, title: "Операция", rows: { rows }, reorder: nil, open: { _ in }, edit: { _ in }, delete: { _ in }, allowsEditing: false))
         }
@@ -1303,20 +1388,21 @@ private final class VisualGramAppearanceActions {
         let initialDate = id.hasPrefix("pending:") ? self.scheduledGifts.first(where: { $0.id == String(id.dropFirst(8)) })?.deliveryDate ?? local.date : local.date
         weak var details: ViewController?
         var fields = [(local.direction == .sent ? "Получатель: @юзернейм или ID" : "Отправитель: @юзернейм или ID", local.counterpartyId.map(String.init) ?? ""), ("Подпись", local.text)]
-        if !history, !id.hasPrefix("pending:"), local.direction == .received, case .unique = local.gift {
-            fields.append(("Владелец · адрес TON (необязательно)", local.tonOwnerAddress ?? ""))
+        if ((!history && local.direction == .received) || id.hasPrefix("pending:")), case .unique = local.gift {
+            fields.append(("Владелец · адрес TON или duck.ton", local.tonOwnerAddress ?? ""))
         }
         let form = VisualGramDetailsController(context: self.context, title: "Данные подарка", fields: fields, date: initialDate, seconds: true, save: { [weak self] texts, date in
             guard let self, texts.count == fields.count else { return false }
             let address = texts.count == 3 ? texts[2].trimmingCharacters(in: .whitespacesAndNewlines) : nil
             if let address, !address.isEmpty, !VisualGramGift.validTonOwnerAddress(address) {
-                self.message("Проверь адрес TON или оставь поле пустым."); return false
+                self.message("Укажи адрес кошелька или домен вроде duck.ton. Чтобы убрать владельца, оставь поле пустым."); return false
             }
             let apply: (Int64?) -> Void = { [weak self] person in
                 guard let self else { return }
                 if id.hasPrefix("pending:") {
                     guard date > Int32(clamping: Int64(Date().timeIntervalSince1970)) else { self.message("Выбери время в будущем."); return }
                     var gift = local; gift.counterpartyId = person; gift.date = date; gift.text = texts[1]
+                    if let address { gift.tonOwnerAddress = address.isEmpty ? nil : address }
                     VisualGramLocalAppearance.shared.editScheduledGift(id: String(id.dropFirst(8)), gift: gift, deliveryDate: date)
                 } else {
                     guard VisualGramLocalAppearance.shared.editGiftDetails(accountId: self.context.account.peerId, targetPeerId: target, identifier: id, history: history, counterpartyId: person, date: date, text: texts[1], tonOwnerAddress: address) else { self.message("Запись изменилась или у получателя уже есть этот NFT."); return }
@@ -1359,21 +1445,22 @@ private final class VisualGramAppearanceActions {
 
 }
 
-func visualGramAppearanceController(context: AccountContext) -> ViewController {
+func visualGramAppearanceController(context: AccountContext, onOpen: (() -> Void)? = nil) -> ViewController {
     VisualGramActivation.shared.start(vendorIdentifier: UIDevice.current.identifierForVendor?.uuidString, isForeground: UIApplication.shared.applicationState != .background, activeNotification: UIApplication.didBecomeActiveNotification, backgroundNotification: UIApplication.didEnterBackgroundNotification)
 
     VisualGramActivation.shared.refresh()
-    return duckGramSection(context: context, section: -1, target: context.account.peerId, title: "Мой профиль")
+    return duckGramSection(context: context, section: -1, target: context.account.peerId, title: "Мой профиль", onOpen: onOpen)
 }
 
-private func duckGramSection(context: AccountContext, section: Int32, target: EnginePeer.Id, title: String) -> ViewController {
+func duckGramSection(context: AccountContext, section: Int32, target: EnginePeer.Id, title: String, groupOnly: Bool = false, onOpen: (() -> Void)? = nil) -> ViewController {
     let actions = VisualGramAppearanceActions(context: context)
     actions.targetPeerId = target
     actions.targetTitle = title
     actions.activeSection.set(section)
-    let signal = combineLatest(context.sharedContext.presentationData, VisualGramLocalAppearance.shared.changes, actions.expandedLists.get(), actions.activeSection.get(), actions.settingsRevision.get())
+    let peer: Signal<EnginePeer?, NoError> = section == -1 || section == 0 ? context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: target)) : .single(nil)
+    let signal = combineLatest(context.sharedContext.presentationData, VisualGramLocalAppearance.shared.ratingChanges(accountId: context.account.peerId, peerId: target), actions.expandedLists.get(), actions.activeSection.get(), actions.settingsRevision.get(), peer)
     |> deliverOnMainQueue
-    |> map { presentationData, _, _, activeSection, _ -> (ItemListControllerState, (ItemListNodeState, Any)) in
+    |> map { presentationData, _, _, activeSection, _, profilePeer -> (ItemListControllerState, (ItemListNodeState, Any)) in
         let value = actions.appearance
         let canEdit = VisualGramLocalAppearance.shared.canEditProfile(accountId: context.account.peerId, targetPeerId: actions.targetPeerId)
         var entries: [VisualGramAppearanceEntry] = []
@@ -1385,12 +1472,17 @@ private func duckGramSection(context: AccountContext, section: Int32, target: En
         }
         let hasAccess = VisualGramActivation.shared.hasAccess
         let paidAccess = VisualGramActivation.shared.isPaidAccess
-        if activeSection == -1 || !hasAccess { add(1000, 6, "Активация", .button(VisualGramActivation.shared.statusText)) }
+        if hasAccess, let profilePeer {
+            let display = VisualGramLocalAppearance.shared.displayPeer(profilePeer, accountId: context.account.peerId) ?? profilePeer
+            add(1002, -1, "Открыть профиль", .profile(display))
+        }
+        let giftCount = activeSection == -1 || activeSection == 1 ? value.gifts.lazy.filter { $0.direction == .received && $0.isHistoryOnly != true }.count : 0
+        if activeSection == -1 || !hasAccess { add(1000, hasAccess ? 1 : 6, "Активация", .button(VisualGramActivation.shared.statusText)) }
         if !hasAccess { add(905, 7, "Руководство", .button("")) }
         if hasAccess {
             if activeSection == -1 {
                 add(900, 0, "Мой профиль", .button(""))
-                add(901, 0, "Подарки и NFT", .button(""))
+                add(901, 0, "Подарки и NFT", .button(String(giftCount)))
                 add(902, 0, "Деньги", .button(""))
                 add(907, 0, "Каналы", .button(""))
                 add(904, 0, "Деморежим. Подарки, балансы и операции не меняют реальные активы и платежи Telegram.", .info)
@@ -1400,13 +1492,17 @@ private func duckGramSection(context: AccountContext, section: Int32, target: En
             } else {
                 switch activeSection {
             case 0:
+                add(3, 0, "Верификация", .button(value.visualGramVerificationOrganization ?? "Выключена"))
+                if groupOnly, case let .channel(channel)? = profilePeer, case .broadcast = channel.info {
+                    add(2, 0, "Галочка Telegram", .toggle(value.verified))
+                }
+                if groupOnly { break }
                 add(1, 0, "Telegram Premium", .toggle(value.premium))
                 add(2, 0, "Галочка Telegram", .toggle(value.verified))
-                add(3, 0, "Верификация", .button(value.verification == nil ? "Выключена" : (value.verificationSource == "hold" ? "Hold" : "Major")))
                 add(4, 0, "Эмодзи-статус", .button(""))
                 if value.overridesEmojiStatus == true { add(5, 0, "Убрать статус", .button("")) }
                 add(11, 1, "Номер профиля", .button(value.phoneNumber.map { "+" + $0.name } ?? ""))
-                add(12, 1, "Уровень", .button(value.starRating.map { String($0.level) } ?? "Настоящий"))
+                add(12, 1, "Уровень", .button(value.ratingPlan.map { String($0.current(at: Int64(Date().timeIntervalSince1970)).level) } ?? "Настоящий"))
                 if target == context.account.peerId {
                     add(18, 1, "Платные сообщения", .button(value.demoMessageStars.map { String($0) + " ★" } ?? "Выкл."))
                 }
@@ -1423,19 +1519,25 @@ private func duckGramSection(context: AccountContext, section: Int32, target: En
                 add(20, 0, target == context.account.peerId ? "Добавить себе" : "Добавить в профиль", .button(""))
                 add(22, 0, "Отправить подарок", .button(""))
                 add(25, 0, "Скопировать коллекцию", .button(""))
-                add(27, 1, "Мои подарки", .button(""))
-                add(26, 1, "История операций", .button(""))
-                add(850, 1, "В истории можно отменить копирование коллекции или изменить отложенную отправку.", .info)
+                add(27, 1, "Мои подарки", .button(String(giftCount)))
+                if target == context.account.peerId && VisualGramLocalAppearance.usesLocalPins(value, references: []) {
+                    add(28, 1, "Вернуть закрепления Telegram", .button(""))
+                }
+                let pending = VisualGramLocalAppearance.shared.appearance(accountId: context.account.peerId).scheduledGifts ?? []
+                let queued = Set(pending.filter { $0.targetPeerId == target.toInt64() }.map { $0.series?.id ?? $0.id }).count
+                add(26, 1, "История операций", .button(String((value.giftOperationHistory?.count ?? value.gifts.count) + queued)))
+                add(850, 1, target == context.account.peerId ? "Во вкладке «Telegram» в «Моих подарках» можно скрыть оригинал у себя или передать его копию в DuckGram." : "В истории можно отменить копирование коллекции или изменить отложенную отправку.", .info)
             case 2:
                 add(801, 0, "Звёзды", .button(value.stars.map(String.init) ?? "Настоящий баланс"))
                 add(802, 0, "GRAM", .button(value.grams.map { VisualGramLocalAppearance.formatGrams($0) } ?? "Не задан"))
             case 3:
                 add(9911, 0, "Режим призрака", .toggle(VisualGramLocalAppearance.shared.appearance(accountId: context.account.peerId).ghostMode ?? false))
+                add(9921, 0, "Скрывает онлайн, набор текста и отметки о прочтении.", .info)
                 add(9917, 97, "Синхронизация", .toggle(VisualGramCloudSync.shared.enabled))
-                add(9914, 98, "Состояние синхронизации", .button(""))
-                add(905, 3, "Руководство", .button(""))
-                add(9919, 3, "Поддержка", .button("@litlduck"))
-                add(1000, 3, "Активация", .button(VisualGramActivation.shared.statusText))
+                add(9914, 97, "Состояние синхронизации", .button(VisualGramCloudSync.shared.enabled ? "Вкл." : "Выкл."))
+                add(905, 98, "Руководство", .button(""))
+                add(9919, 98, "Поддержка", .button("@litlduck"))
+                add(1000, 98, "Активация", .button(VisualGramActivation.shared.statusText))
                 add(40, 102, "Сбросить оформление", .destructive)
             case 4, 5:
                 let base: Int32 = activeSection == 4 ? 810 : 820
@@ -1446,11 +1548,15 @@ private func duckGramSection(context: AccountContext, section: Int32, target: En
                 add(30, 0, "Баланс звёзд", .button(value.stars.map(String.init) ?? "Настоящий баланс"))
                 add(31, 0, "Добавить операцию", .button(""))
                 add(34, 0, "История операций", .button(""))
+                if target == context.account.peerId && value.stars != nil { add(37, 1, "Статистика", .button("")) }
             case 7:
                 add(32, 0, "Баланс GRAM", .button(value.grams.map { VisualGramLocalAppearance.formatGrams($0) } ?? "Не задан"))
+                let walletLabel = value.gramDisplayAddress.map { String($0.prefix(5)) + "…" + String($0.suffix(5)) } ?? "Указать"
+                add(33, 0, "Адрес TON", .button(walletLabel))
+                add(38, 0, "Добавить операцию", .button(""))
                 add(35, 0, "История операций", .button(""))
                 add(36, 1, "Карточка GRAM в профиле", .toggle(value.hideProfileGramCard != true))
-                add(33, 2, "Оформить карточку GRAM", .button(""))
+                add(851, 1, "Адрес используется для показа в деморежиме. Очисти поле, чтобы вернуть исходный адрес.", .info)
             case 8:
                 if target == context.account.peerId { add(908, 0, "Profile V2", .toggle(value.profileV2Enabled ?? true)) }
                 add(14, 1, "Цвета и фон профиля", .button(""))
@@ -1473,11 +1579,19 @@ private func duckGramSection(context: AccountContext, section: Int32, target: En
         }
         let titles = [title, "Подарки и NFT", "Деньги", "DuckGram", target == context.account.peerId ? "Добавить себе" : "Добавить в профиль", "Отправить подарок", "Звёзды", "GRAM", "Оформление", "Юзернеймы"]
         entries.sort()
-        let controllerState = ItemListControllerState(presentationData: ItemListPresentationData(presentationData), title: .text(activeSection == -1 ? "DuckGram" : titles[Int(activeSection)]), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back))
+        let help: ItemListNavigationButton? = activeSection == -1 && hasAccess ? ItemListNavigationButton(content: .text("Помощь"), style: .regular, enabled: true, action: { [weak actions] in
+            actions?.open(905)
+        }) : nil
+        let controllerState = ItemListControllerState(presentationData: ItemListPresentationData(presentationData), title: .text(activeSection == -1 ? "DuckGram" : titles[Int(activeSection)]), leftNavigationButton: nil, rightNavigationButton: help, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back))
         let listState = ItemListNodeState(presentationData: ItemListPresentationData(presentationData), entries: entries, style: .blocks, animateChanges: false)
         return (controllerState, (listState, actions))
     }
     let controller = ItemListController(context: context, state: signal)
+    if let onOpen {
+        controller.didAppear = { firstTime in
+            if firstTime { onOpen() }
+        }
+    }
     actions.controller = controller
     return controller
 }

@@ -11,6 +11,7 @@ private struct VisualGramGiftChange: Codable {
 
 private struct VisualGramGiftStyle: Codable {
     var order: [String]?
+    var pins: [String]?
     var stickers: [String]?
     var background: String?
     var placements: [String: VisualGramGift.CardPlacement]?
@@ -18,11 +19,13 @@ private struct VisualGramGiftStyle: Codable {
     var status: PeerEmojiStatus?
     init(_ value: VisualGramAppearance) {
         self.order = value.giftOrder; self.stickers = value.gramCardGiftIds
+        self.pins = value.giftPinOrder
         self.background = value.gramCardBackgroundId; self.placements = value.gramCardPlacements
         self.overridesStatus = value.overridesEmojiStatus; self.status = value.emojiStatus
     }
     func restore(previous: Self, current: Self, value: inout VisualGramAppearance) {
         if current.order == self.order { value.giftOrder = previous.order }
+        if current.pins == self.pins { value.giftPinOrder = previous.pins }
         if current.stickers == self.stickers { value.gramCardGiftIds = previous.stickers }
         if current.background == self.background { value.gramCardBackgroundId = previous.background }
         if current.placements == self.placements { value.gramCardPlacements = previous.placements }
@@ -137,7 +140,42 @@ public extension VisualGramLocalAppearance {
                 return
             }
         }
+        // A real gift never enters the local inventory. A demo transfer creates only
+        // a new outgoing copy and, for a locally editable recipient, its mirror.
+        if let first = changes.first(where: { $0.before == nil && $0.after?.direction == .sent && $0.after?.isTransferred == true }),
+           let sent = first.after, let recipient = sent.counterpartyId, let hidden = after[first.profile]?.hiddenTelegramGifts {
+            let tokens = Set(hidden.values)
+            let copies = changes.compactMap { change -> VisualGramGift? in
+                guard change.profile == first.profile, change.before == nil, let gift = change.after,
+                      gift.direction == .sent, gift.isTransferred == true, gift.counterpartyId == recipient,
+                      tokens.contains(gift.identifier) else { return nil }
+                return gift
+            }
+            let ids = Set(copies.map { $0.identifier })
+            if !ids.isEmpty && changes.allSatisfy({ $0.before == nil && ids.contains($0.after?.identifier ?? "") }) {
+                Self.appendGiftEvent(kind: .transfer, sender: Int64(first.profile), recipient: recipient, date: sent.date, inputs: copies.map { $0.gift }, result: sent, succeeded: true, changes: changes, previous: previous, values: &values)
+                return
+            }
+        }
         // A transfer moves the existing local instance between owners, including crafted NFTs.
+        // One selection has one fee and one rollback, even if cloud policy removed the recipient mirror.
+        let sentTransfers = changes.compactMap { change -> VisualGramGift? in
+            guard change.before == nil, let gift = change.after, gift.direction == .sent,
+                  gift.isTransferred == true, gift.identifier.hasPrefix("sent:") else { return nil }
+            return gift
+        }
+        if sentTransfers.count > 1, let first = sentTransfers.first, let recipient = first.counterpartyId,
+           let source = changes.first(where: { $0.after?.identifier == first.identifier })?.profile,
+           sentTransfers.allSatisfy({ $0.counterpartyId == recipient }) {
+            let inputs = changes.compactMap { change -> StarGift? in
+                guard change.profile == source, active(change.before), !active(change.after) else { return nil }
+                return change.before?.gift
+            }
+            if inputs.count == sentTransfers.count {
+                Self.appendGiftEvent(kind: .transfer, sender: Int64(source), recipient: recipient, date: first.date, inputs: inputs, result: first, succeeded: true, changes: changes, previous: previous, values: &values)
+                return
+            }
+        }
         for change in changes where active(change.before) && !active(change.after) {
             guard let old = change.before,
                   let incoming = changes.first(where: { $0.profile != change.profile && active($0.after) && $0.after?.identifier == old.identifier }) else { continue }
@@ -288,6 +326,12 @@ public extension VisualGramLocalAppearance {
             guard var value = values[key] else { continue }
             styles[key] = .init(value)
             let removed = Set(value.gifts.filter { ids.contains($0.identifier) && $0.lifecycleEventId == undo.event }.map { $0.identifier })
+            value.cloudGiftOutbox?.removeAll { removed.contains($0.identifier) }
+            // Do not undo a later manual hide after the original was restored.
+            if !removed.isEmpty, let hidden = value.hiddenTelegramGifts {
+                let remaining = hidden.filter { !removed.contains($0.value) }
+                value.hiddenTelegramGifts = remaining.isEmpty ? nil : remaining
+            }
             Self.removeGiftData(from: &value, identifiers: removed)
             values[key] = value
         }

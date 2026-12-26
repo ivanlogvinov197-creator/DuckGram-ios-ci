@@ -246,6 +246,9 @@ def source():
     trading = (root / "VisualGramGiftTrading.swift").read_text(encoding="utf-8")
     record = trading[trading.index("    static func recordStarsTransaction"):trading.index("    func localReference")]
     raw = (root / "VisualGramPaidStars.swift").read_text(encoding="utf-8")
+    chat = (root / "VisualGramChatGifts.swift").read_text(encoding="utf-8")
+    if "author: ownPeer, attributes: message.chatAttributes, text: message.text" not in chat:
+        raise AssertionError("Outgoing paid chat bubbles must receive the stored message attributes")
     actions = "\n".join(line for line in raw.splitlines() if not line.startswith("import "))
     return identity_source() + STUBS + history_model + history + "extension VisualGramLocalAppearance {\n" + ownership + update + record + "}\n" + actions + "\n" + CHECKS
 
@@ -260,6 +263,10 @@ final class VisualGramCloudSync {
     func flushOutgoingGifts() {}
 }
 public typealias MessageTextEntity = Int
+protocol MessageAttribute {}
+struct TextEntitiesMessageAttribute: MessageAttribute { let entities: [MessageTextEntity] }
+struct StarsAmount { let value: Int64; let nanos: Int32 }
+struct PaidStarsMessageAttribute: MessageAttribute { let stars: StarsAmount; let postponeSending: Bool }
 public enum StarGift: Codable, Equatable { case sample }
 public enum TelegramPaidReactionPrivacy: Equatable {
     case `default`, anonymous, peer(EnginePeer.Id)
@@ -323,6 +330,7 @@ public enum StatsGraph { case Loaded(token: String?, data: String) }
 public struct VisualGramAppearance: Codable, Equatable {
     var enabled = true
     var gifts: [VisualGramGift] = []
+    var giftPinOrder: [String]?
     var cloudGiftOutbox: [VisualGramGift]?
     var stars: Int64?
     var paidChatMessages: [String: [VisualGramPaidChatMessage]]?
@@ -397,6 +405,19 @@ VisualGramActivation.shared.allowed = true
 assert(send(5) == .saved && store.values["10"]?.stars == 20 && store.values["20"]?.stars == 100)
 let messages = store.values["10"]!.paidChatMessages!["20"]!
 assert(messages.map(\.text) == ["Part 1", "Part 2"] && messages.first?.entities == [4])
+func checkPaymentBubble(_ message: VisualGramPaidChatMessage, price: Int64?) {
+    let attributes = message.chatAttributes
+    assert(attributes.compactMap { $0 as? TextEntitiesMessageAttribute }.map(\.entities) == [message.entities])
+    let fees = attributes.compactMap { $0 as? PaidStarsMessageAttribute }
+    assert(fees.count == (price == nil ? 0 : 1))
+    if let price {
+        assert(fees[0].stars.value == price && fees[0].stars.nanos == 0 && !fees[0].postponeSending)
+    }
+}
+for message in messages { checkPaymentBubble(message, price: 5) }
+let oldJSON = Data(#"{"id":"old","messageId":-2000000000,"date":1,"text":"Old","entities":[4]}"#.utf8)
+let oldMessage = try JSONDecoder().decode(VisualGramPaidChatMessage.self, from: oldJSON)
+checkPaymentBubble(oldMessage, price: nil)
 assert(messages[0].messageId < messages[1].messageId && messages[1].messageId < -(1 << 30))
 assert(store.values["10"]?.starsHistory?.map(\.amount) == [-10])
 
@@ -412,6 +433,12 @@ let data = try JSONEncoder().encode(store.values)
 let reopened = VisualGramLocalAppearance()
 reopened.values = try JSONDecoder().decode([String: VisualGramAppearance].self, from: data)
 assert(reopened.values == store.values)
+reopened.values["10"]?.stars = 11250
+assert(reopened.sendVisualPaidMessages(accountId: account, peerId: user, messages: [("New", [])], price: 11250, now: now + 1) == .saved)
+let restoredMessages = reopened.values["10"]!.paidChatMessages!["20"]!
+assert(restoredMessages.count == 3)
+checkPaymentBubble(restoredMessages[0], price: 5)
+checkPaymentBubble(restoredMessages[2], price: 11250)
 assert(reopened.visualReactionPrivacy(accountId: account, messageId: post) == .default)
 store.setVisualReactionPrivacy(accountId: account, messageId: post, privacy: .anonymous)
 assert(store.visualReactionPrivacy(accountId: account, messageId: post) == .anonymous)

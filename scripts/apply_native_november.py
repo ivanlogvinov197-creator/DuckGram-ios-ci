@@ -10,10 +10,9 @@ def apply_november(root, project):
         shutil.copyfile(project / 'native' / name, core / name)
     peer_module = ui / 'PeerInfo/PeerInfoScreen'
     shutil.copyfile(project / 'native/VisualGramGiftGridController.swift', peer_module / 'Sources/VisualGramGiftGridController.swift')
-    shutil.copyfile(ui / 'Wallet/WalletScreen/Sources/WalletStickerPlacement.swift', peer_module / 'Sources/VisualGramWalletStickerPlacement.swift')
     build = peer_module / 'BUILD'
     build_text = build.read_text(encoding='utf-8')
-    for dependency in ['//submodules/TelegramUI/Components/Gifts/GiftItemComponent', '//submodules/TelegramUI/Components/Gifts/GiftCraftScreen', '//submodules/TelegramUI/Components/Wallet/WalletCardComponent', '//submodules/TelegramUI/Components/Wallet/WalletGiftStickerMediaComponent', '//submodules/WalletContext', '//submodules/TelegramUI/Components/Settings/BusinessHoursSetupScreen', '//submodules/TelegramUI/Components/Settings/BusinessLocationSetupScreen']:
+    for dependency in ['//submodules/TelegramUI/Components/Gifts/GiftItemComponent', '//submodules/TelegramUI/Components/Gifts/GiftCraftScreen', '//submodules/WalletContext', '//submodules/TelegramUI/Components/Settings/BusinessHoursSetupScreen', '//submodules/TelegramUI/Components/Settings/BusinessLocationSetupScreen']:
         if '"' + dependency + '"' not in build_text:
             build_text = build_text.replace('    deps = [\n', '    deps = [\n        "' + dependency + '",\n', 1)
     build.write_text(build_text, encoding='utf-8')

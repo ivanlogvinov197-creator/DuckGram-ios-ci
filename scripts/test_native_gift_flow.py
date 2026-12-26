@@ -8,7 +8,64 @@ def source():
     root = Path(__file__).resolve().parents[1]
     helper = (root / 'native/VisualGramGiftFlow.swift').read_text(encoding='utf-8')
     helper = '\n'.join(line for line in helper.splitlines() if not line.startswith('import '))
-    return STUBS + helper + CHECKS
+    chat = (root / "native/VisualGramChatGifts.swift").read_text(encoding="utf-8")
+    order = chat[chat.index("public func visualGramChatPrecedes("):chat.index("public func visualGramChatPreviewPeerIds(")]
+    forms = (root / "native/VisualGramMenuForms.swift").read_text(encoding="utf-8")
+    timing = forms[forms.index("    func deliveryTime()"):forms.index("    func peerForDefault(")]
+    return STUBS + helper + CHECKS + CLOCK_STUBS + timing + "}\n" + order + CLOCK_TESTS
+
+
+CLOCK_STUBS = r'''
+public enum EngineMessage {
+    public struct Index: Comparable {
+        struct Id: Equatable { let namespace: Int32; let id: Int32 }
+        let timestamp: Int32
+        let id: Id
+        public static func < (l: Self, r: Self) -> Bool {
+            (l.timestamp, l.id.namespace, l.id.id) < (r.timestamp, r.id.namespace, r.id.id)
+        }
+    }
+}
+struct GiftClock {
+    var delay = 0
+    var chosenDate: Date?
+    var remote: Int32
+    var giftContext: Self { self }
+    var account: Self { self }
+    var network: Self { self }
+    func getApproximateRemoteTimestamp() -> Int32 { remote }
+'''
+
+CLOCK_TESTS = r'''
+do {
+    typealias Index = EngineMessage.Index
+    let now = Int32(Date().timeIntervalSince1970)
+    for offset: Int32 in [-60, 0, 60] {
+        let network = now + offset
+        var composer = GiftClock(remote: network)
+        let send = composer.deliveryTime()
+        precondition(!send.delayed && send.timestamp == network)
+        let gift = Index(timestamp: send.timestamp, id: .init(namespace: Int32.max - 42, id: -12))
+        let previous = Index(timestamp: network - 1, id: .init(namespace: 0, id: 1))
+        let same = Index(timestamp: network, id: .init(namespace: 0, id: 2))
+        let next = Index(timestamp: network + 4, id: .init(namespace: 0, id: 3))
+        let pending = Index(timestamp: network, id: .init(namespace: 1, id: 1))
+        let rows = [next, gift, same, previous, pending]
+        precondition(rows.sorted(by: visualGramChatPrecedes) == [previous, gift, same, pending, next])
+        precondition(rows.max(by: visualGramChatPrecedes) == next)
+        precondition(!visualGramChatPrecedes(same, gift) && !visualGramChatPrecedes(gift, gift))
+        composer.chosenDate = Date(timeIntervalSince1970: Double(now - 600))
+        precondition(composer.deliveryTime() == (now - 600, false))
+        composer.chosenDate = Date(timeIntervalSince1970: Double(now + 600))
+        precondition(composer.deliveryTime() == (now + 600, true))
+        composer.delay = 30
+        let timed = composer.deliveryTime()
+        precondition(timed.delayed && timed.timestamp >= now + 30 && timed.timestamp <= now + 32)
+    }
+    print("PASS: clock skew, chat order, same-second pending and confirmed replies, custom dates and timers")
+}
+'''
+
 
 
 STUBS = r'''

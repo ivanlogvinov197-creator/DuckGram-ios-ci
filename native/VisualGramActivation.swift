@@ -3,34 +3,27 @@ import CryptoKit
 import Security
 
 struct VisualGramSignedAccess {
-    private let payload: Data
-    private let signature: Data
-    private let publicKey: Data
-    private let device: String
-    private let request: String
+    // A value is created only from a verified response. Replacing or invalidating
+    // the lease replaces this entire immutable snapshot under the activation lock.
+    fileprivate let grant: VisualGramActivationGrant
+    private let decodedKey: Data?
     private let startUptime: TimeInterval
 
     init?(payload: Data, signature: Data, publicKey: Data, device: String, request: String, startUptime: TimeInterval) {
         guard startUptime.isFinite, startUptime >= 0,
-              VisualGramActivationGrant.verify(payload: payload, signature: signature, publicKey: publicKey, device: device, request: request) != nil else { return nil }
-        self.payload = payload
-        self.signature = signature
-        self.publicKey = publicKey
-        self.device = device
-        self.request = request
+              let grant = VisualGramActivationGrant.verify(payload: payload, signature: signature, publicKey: publicKey, device: device, request: request) else { return nil }
+        self.grant = grant
+        self.decodedKey = grant.storage_key.flatMap { Data(base64Encoded: $0) }
         self.startUptime = startUptime
     }
 
     func permitsAccess(uptime: TimeInterval) -> Bool {
-        guard let grant = VisualGramActivationGrant.verify(payload: self.payload, signature: self.signature, publicKey: self.publicKey, device: self.device, request: self.request) else { return false }
-        return grant.permitsAccess(startUptime: self.startUptime, uptime: uptime)
+        return self.grant.permitsAccess(startUptime: self.startUptime, uptime: uptime)
     }
 
     func storageKey(id: String, uptime: TimeInterval) -> Data? {
-        guard let grant = VisualGramActivationGrant.verify(payload: self.payload, signature: self.signature, publicKey: self.publicKey, device: self.device, request: self.request),
-              grant.permitsAccess(startUptime: self.startUptime, uptime: uptime),
-              grant.storage_id == id, let encoded = grant.storage_key,
-              let key = Data(base64Encoded: encoded), key.count == 32 else { return nil }
+        guard self.permitsAccess(uptime: uptime), self.grant.storage_id == id,
+              let key = self.decodedKey, key.count == 32 else { return nil }
         return key
     }
 }
@@ -179,6 +172,7 @@ public final class VisualGramActivation {
     private var hint: String?
     private let session: URLSession
     private let watchSession: URLSession
+    private let uploadQueue = DispatchQueue(label: "DuckGram.BackupUpload", qos: .utility)
     private let storageId = VisualGramAppearanceCipher.identity(defaults: .standard)
 
     private init() {
@@ -250,11 +244,12 @@ public final class VisualGramActivation {
         self.refresh()
     }
 
-    private func notify(force: Bool = false) {
+    private func notify(force: Bool = false, renewed: Bool = false) {
         let access = self.authorizesAppearance()
         guard force || access != self.reportedAccess else { return }
+        let unchanged = renewed && access && self.reportedAccess
         self.reportedAccess = access
-        NotificationCenter.default.post(name: Self.changed, object: nil)
+        NotificationCenter.default.post(name: Self.changed, object: nil, userInfo: ["unchangedLease": unchanged])
     }
 
     private func invalidate(message: String) {
@@ -317,12 +312,12 @@ public final class VisualGramActivation {
     private func hex(_ data: Data) -> String { return data.map { String(format:"%02x",$0) }.joined() }
     private func failure() -> NSError { return NSError(domain:"VisualGramActivation",code:1,userInfo:[NSLocalizedDescriptionKey:"Не удалось проверить доступ. Проверьте подключение и повторите."]) }
 
-    private func post(_ path: String, _ body: [String:Any], completion: @escaping (Result<[String:Any],Error>) -> Void) {
+    private func post(_ path: String, _ body: [String:Any], encoded: Data? = nil, completion: @escaping (Result<[String:Any],Error>) -> Void) {
         var request = URLRequest(url:Self.endpoint.appendingPathComponent(path))
         request.httpMethod = "POST"
         request.setValue("application/json",forHTTPHeaderField:"Content-Type")
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        request.httpBody = try? JSONSerialization.data(withJSONObject:body)
+        request.httpBody = encoded ?? (try? JSONSerialization.data(withJSONObject:body))
         let isWatch = path == "v2/cloud/account/watch"
         if isWatch { request.timeoutInterval = 35 }
         (isWatch ? self.watchSession : self.session).dataTask(with:request) { data,response,error in
@@ -357,24 +352,54 @@ public final class VisualGramActivation {
         self.watchSession.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
     }
 
-    func cloudRequest(_ path: String, body: [String: Any], completion: @escaping (Result<[String: Any], Error>) -> Void) {
-        if !Thread.isMainThread { DispatchQueue.main.async { self.cloudRequest(path, body: body, completion: completion) }; return }
+    func cloudRequest(_ path: String, body: [String: Any], canSend: @escaping () -> Bool = { true }, completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        if !Thread.isMainThread { DispatchQueue.main.async { self.cloudRequest(path, body: body, canSend: canSend, completion: completion) }; return }
         guard self.foreground, path.hasPrefix("/v2/cloud/") else { completion(.failure(self.failure())); return }
         do {
             let identity = try self.identity()
-            let payload = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
-            guard payload.count <= 16 * 1024 * 1024 else { throw self.failure() }
             let raw = identity.1.base64EncodedString(), hint = identity.2
             self.post("v1/challenge", ["public_key": raw, "device_hint": hint]) { result in
-                do {
-                    let challenge = try result.get()
-                    guard let id = challenge["id"] as? String, id.count == 48, let nonce = challenge["nonce"] as? String, Data(base64Encoded: nonce)?.count == 32 else { throw self.failure() }
-                    let proof = Data(("duckgram-cloud-v1\n" + id + "\n" + nonce + "\n" + hint + "\n" + path + "\n" + self.hex(Data(SHA256.hash(data: payload)))).utf8)
-                    guard let signature = SecKeyCreateSignature(identity.0, .ecdsaSignatureMessageX962SHA256, proof as CFData, nil) as Data? else { throw self.failure() }
-                    self.post(String(path.dropFirst()), ["public_key": raw, "device_hint": hint, "challenge_id": id, "payload": payload.base64EncodedString(), "signature": signature.base64EncodedString()], completion: completion)
-                } catch { completion(.failure(error)) }
+                let prepare = {
+                    do {
+                        let challenge = try result.get()
+                        guard let id = challenge["id"] as? String, id.count == 48, let nonce = challenge["nonce"] as? String, Data(base64Encoded: nonce)?.count == 32 else { throw self.failure() }
+                        let payload = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+                        guard payload.count <= 16 * 1024 * 1024 else { throw self.failure() }
+                        let proof = Data(("duckgram-cloud-v1\n" + id + "\n" + nonce + "\n" + hint + "\n" + path + "\n" + self.hex(Data(SHA256.hash(data: payload)))).utf8)
+                        guard let signature = SecKeyCreateSignature(identity.0, .ecdsaSignatureMessageX962SHA256, proof as CFData, nil) as Data? else { throw self.failure() }
+                        let envelope = try JSONSerialization.data(withJSONObject: ["public_key": raw, "device_hint": hint, "challenge_id": id, "payload": payload.base64EncodedString(), "signature": signature.base64EncodedString()])
+                        let send = {
+                            if !canSend() || (path == "/v2/cloud/account/push" && (!self.foreground || !self.hasAccess)) {
+                                completion(.failure(self.failure()))
+                                return
+                            }
+                            self.post(String(path.dropFirst()), [:], encoded: envelope, completion: completion)
+                        }
+                        if Thread.isMainThread { send() } else { DispatchQueue.main.async { send() } }
+                    } catch {
+                        if Thread.isMainThread { completion(.failure(error)) } else { DispatchQueue.main.async { completion(.failure(error)) } }
+                    }
+                }
+                if path == "/v2/cloud/account/push" { self.uploadQueue.async { prepare() } } else { prepare() }
             }
         } catch { completion(.failure(error)) }
+    }
+
+    /// A verified session establishes the device even before access is purchased.
+    public var registeredForUpdateChecks: Bool {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        return self.grant != nil
+    }
+
+    /// Use the existing challenge signature. Never send license codes, peer IDs
+    /// or the contents of a user's appearance snapshot to the update endpoint.
+    public func checkIOSUpdate(body: [String: Any], completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        guard self.registeredForUpdateChecks else {
+            completion(.failure(self.failure()))
+            return
+        }
+        self.cloudRequest("/v2/cloud/ios/update", body: body, completion: completion)
     }
 
     public func refresh(code: String = "", completion: ((String?) -> Void)? = nil) {
@@ -409,16 +434,22 @@ public final class VisualGramActivation {
                     case let .success(object):
                         guard let payloadString = object["payload"] as? String, let payload = Data(base64Encoded:payloadString),
                               let signatureString = object["signature"] as? String, let signature = Data(base64Encoded:signatureString),
-                              let grant = VisualGramActivationGrant.verify(payload:payload,signature:signature,publicKey:Self.serverKey,device:self.hex(Data(SHA256.hash(data:identity.1))),request:id),
-                              let access = VisualGramSignedAccess(payload: payload, signature: signature, publicKey: Self.serverKey, device: grant.device, request: id, startUptime: startUptime) else { self.finish(error:self.failure(),completion:completion); return }
+                              let access = VisualGramSignedAccess(payload: payload, signature: signature, publicKey: Self.serverKey, device: self.hex(Data(SHA256.hash(data:identity.1))), request: id, startUptime: startUptime) else { self.finish(error:self.failure(),completion:completion); return }
+                        let grant = access.grant
                         if grant.permitsAccess(startUptime: startUptime, uptime: ProcessInfo.processInfo.systemUptime),
                            access.storageKey(id: self.storageId, uptime: ProcessInfo.processInfo.systemUptime) == nil {
                             self.finish(error: self.failure(), completion: completion)
                             return
                         }
                         self.inFlight = false
-                        self.lock.lock(); self.grant = grant; self.signedAccess = access; self.grantUptime = startUptime; self.lock.unlock()
-                        self.notify(force: true)
+                        self.lock.lock()
+                        let now = ProcessInfo.processInfo.systemUptime
+                        let previous = self.signedAccess?.storageKey(id: self.storageId, uptime: now)
+                        self.grant = grant
+                        self.signedAccess = access
+                        self.grantUptime = startUptime
+                        self.lock.unlock()
+                        self.notify(force: true, renewed: previous != nil && previous == access.storageKey(id: self.storageId, uptime: now))
                         completion?(nil)
                     }
                 }

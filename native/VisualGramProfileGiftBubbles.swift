@@ -364,6 +364,8 @@ private final class VisualGramProfileGiftBubble: UIView {
         self.accessibilityTraits = .button
         self.glass.isUserInteractionEnabled = false
         self.addSubview(self.glass)
+        NotificationCenter.default.addObserver(self, selector: #selector(self.captureChanged), name: UIScreen.capturedDidChangeNotification, object: nil)
+        self.captureChanged()
         self.highlight.startPoint = CGPoint(x: 0.18, y: 0.03)
         self.highlight.endPoint = CGPoint(x: 0.90, y: 0.95)
         self.highlight.colors = [UIColor.white.withAlphaComponent(0.36).cgColor, tint.withAlphaComponent(0.06).cgColor, tint.withAlphaComponent(0.22).cgColor]
@@ -444,6 +446,12 @@ private final class VisualGramProfileGiftBubble: UIView {
             particle.position = CGPoint(x: radius + sin(angle) * distance, y: radius + cos(angle) * distance)
             particle.setAffineTransform(CGAffineTransform(rotationAngle: -angle * 0.72))
         }
+    }
+
+    @objc private func captureChanged() {
+        let captured = (self.window?.screen ?? UIScreen.main).isCaptured
+        self.glass.isHidden = captured
+        self.backgroundColor = captured ? self.tint.withAlphaComponent(0.14) : .clear
     }
 
     func updateGlass(diameter: CGFloat, isDark: Bool) {

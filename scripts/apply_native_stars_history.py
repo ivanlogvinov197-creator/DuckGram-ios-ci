@@ -93,11 +93,11 @@ def apply_stars_history(root, project):
 ''' + needle, 1)
     shared.write_text(text[:start] + tail, encoding='utf-8')
     options = root / 'submodules/TelegramUI/Components/Gifts/GiftOptionsScreen/Sources/GiftOptionsScreen.swift'
-    replace(options, '                        guard VisualGramLocalAppearance.shared.transferLocalGift(accountId: context.account.peerId, reference: reference, recipientPeerId: peer.id, now: Int32(clamping: Int64(Date().timeIntervalSince1970))) else {\n', '''                        let wallet = VisualGramLocalAppearance.shared.appearance(accountId: context.account.peerId)
+    replace(options, '                        guard VisualGramLocalAppearance.shared.transferLocalGift(accountId: context.account.peerId, reference: reference, recipientPeerId: peer.id, now: context.account.network.getApproximateRemoteTimestamp()) else {\n', '''                        let wallet = VisualGramLocalAppearance.shared.appearance(accountId: context.account.peerId)
                         guard wallet.enabled, let balance = wallet.stars, balance >= VisualGramLocalAppearance.localGiftTransferStars else {
                             dismissAlertImpl?()
                             mainController.present(textAlertController(context: context, title: nil, text: "Недостаточно звёзд", actions: [TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {})]), in: .window(.root))
                             return
                         }
-                        guard VisualGramLocalAppearance.shared.transferLocalGift(accountId: context.account.peerId, reference: reference, recipientPeerId: peer.id, now: Int32(clamping: Int64(Date().timeIntervalSince1970))) else {
+                        guard VisualGramLocalAppearance.shared.transferLocalGift(accountId: context.account.peerId, reference: reference, recipientPeerId: peer.id, now: context.account.network.getApproximateRemoteTimestamp()) else {
 ''')

@@ -21,7 +21,9 @@ def apply_money(root, project):
     replace(shared, 'import WalletReceiveScreen\n', 'import WalletReceiveScreen\nimport WalletSendScreen\n')
     for suffix in ('', ', isOwnWallet: isOwnWallet', ', appeared: appeared'):
         replace(shared, 'return WalletReceiveScreen(context: context, address: address' + suffix + ')',
-                'return WalletReceiveScreen(context: context, address: address' + suffix + ', visualGram: VisualGramLocalAppearance.visualWalletPeer(address: address) != nil)')
+                '''let visualPeer = VisualGramLocalAppearance.visualWalletPeer(address: address)
+        let displayed = visualPeer.map { VisualGramLocalAppearance.displayedGramAddress(peerId: $0, appearance: VisualGramLocalAppearance.shared.appearance(accountId: context.account.peerId, targetPeerId: $0)) } ?? address
+        return WalletReceiveScreen(context: context, address: displayed''' + suffix + ', visualGram: visualPeer != nil)')
     receive = ui / "Components/Wallet/WalletReceiveScreen/Sources/WalletReceiveScreen.swift"
     replace(receive, '    let isPurchaseInProgress: Bool\n', '    let visualGram: Bool\n    let isPurchaseInProgress: Bool\n')
     replace(receive, '        isPurchaseInProgress: Bool,\n', '        visualGram: Bool,\n        isPurchaseInProgress: Bool,\n')
@@ -261,6 +263,7 @@ extension PeerInfoScreenNode {
             |> mapToSignal { _ -> Signal<[EnginePeer.Id: VisualGramChatListPreview], NoError> in
                 let ids = visualGramChatPreviewPeerIds(accountId: accountPeerId)
                 guard !ids.isEmpty else { return .single([:]) }
+                let previewIndex = VisualGramChatPreviewIndex(accountId: accountPeerId)
                 return context.engine.data.subscribe(
                     EngineDataMap(ids.map(TelegramEngine.EngineData.Item.Peer.Peer.init)),
                     EngineDataMap(ids.map(TelegramEngine.EngineData.Item.Messages.ChatListIndex.init)),
@@ -272,12 +275,12 @@ extension PeerInfoScreenNode {
                     TelegramEngine.EngineData.Item.NotificationSettings.Global()
                 )
                 |> map { peers, indices, groups, accountPeer, readCounters, notificationSettings, presences, globalSettings in
-                    let now = Int32(clamping: Int64(Date().timeIntervalSince1970))
+                    let now = max(Int32(clamping: Int64(Date().timeIntervalSince1970)), context.account.network.getApproximateRemoteTimestamp())
                     var result: [EnginePeer.Id: VisualGramChatListPreview] = [:]
                     for (id, peer) in peers {
                         guard let peer, let message = visualGramChatGiftMessages(
                             accountPeerId: accountPeerId, peer: peer, accountPeer: accountPeer,
-                            fromTimestamp: nil, throughTimestamp: now
+                            fromTimestamp: nil, throughTimestamp: now, previewIndex: previewIndex
                         ).max(by: { $0.index < $1.index }) else { continue }
                         // These rows can represent a remote chat outside the Postbox
                         // window. Keep its actual unread and notification state.
@@ -349,7 +352,7 @@ public func chatListNodeEntriesForView(''')
             // newer than the server's top (including the draft's list date).
             if let serverIndex = preview.serverIndex {
                 guard case let .chatList(serverChatIndex) = serverIndex,
-                      serverChatIndex.messageIndex < preview.message.index else { continue }
+                      visualGramChatPrecedes(serverChatIndex.messageIndex, preview.message.index) else { continue }
             }
             let inWindow: Bool
             if case let .chatList(chatIndex) = index, chatIndex.pinningIndex != nil {
@@ -374,9 +377,9 @@ public func chatListNodeEntriesForView(''')
         if case .chatList = mode, case .chatList = chatListLocation, case let .chatList(originalIndex) = entry.index,
            let peerId, !state.pendingClearHistoryPeerIds.contains(.init(peerId: peerId, threadId: threadId)),
            let preview = localPreviews[peerId],
-           updatedMessages.last.map({ $0.timestamp <= preview.message.timestamp }) ?? true {
+           updatedMessages.last.map({ visualGramChatPrecedes($0.index, preview.message.index) }) ?? true {
             updatedMessages = [preview.message]
-            if originalIndex.pinningIndex == nil, preview.message.timestamp >= originalIndex.messageIndex.timestamp {
+            if originalIndex.pinningIndex == nil, visualGramChatPrecedes(originalIndex.messageIndex, preview.message.index) {
                 displayIndex = .chatList(.init(pinningIndex: nil, messageIndex: preview.message.index))
                 needsLocalSort = true
             }

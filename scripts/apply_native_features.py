@@ -15,6 +15,7 @@ def apply(root, project):
     shutil.copyfile(project / "native/VisualGramLocalAppearance.swift", core / "VisualGramLocalAppearance.swift")
     shutil.copyfile(project / "native/VisualGramActivation.swift", core / "VisualGramActivation.swift")
     shutil.copyfile(project / "native/VisualGramCloudSync.swift", core / "VisualGramCloudSync.swift")
+    shutil.copyfile(project / "native/VisualGramEmojiSync.swift", core / "VisualGramEmojiSync.swift")
     shutil.copyfile(project / "native/VisualGramGiftOperations.swift", core / "VisualGramGiftOperations.swift")
     shutil.copyfile(project / "native/VisualGramGiftManagement.swift", core / "VisualGramGiftManagement.swift")
     shutil.copyfile(project / "native/VisualGramCollectionImport.swift", core / "VisualGramCollectionImport.swift")
@@ -113,11 +114,21 @@ def apply(root, project):
     gifts = core / "TelegramEngine/Payments/StarGifts.swift"
     replace(gifts, '    public var state: Signal<ProfileGiftsContext.State, NoError> {\n', '    private var serverState: Signal<ProfileGiftsContext.State, NoError> {\n')
     replace(gifts, '    public let peerId: EnginePeer.Id\n    public let collectionId: Int32?\n', '''    private let visualGramAccount: Account
+    private let visualGramPinLimit = Atomic<Int>(value: 6)
+
     public var state: Signal<ProfileGiftsContext.State, NoError> {
         let rendering = Queue(name: "DuckGram.ProfileGifts")
-        return combineLatest(self.serverState, VisualGramLocalAppearance.shared.changes)
+        let limit = self.visualGramAccount.postbox.preferencesView(keys: [PreferencesKeys.appConfiguration])
+        |> map { view -> Int in
+            let config = view.values[PreferencesKeys.appConfiguration]?.get(AppConfiguration.self)
+            let count = config?.data?["stargifts_pinned_to_top_limit"] as? Double ?? 6
+            return count.isFinite && count >= 0 && count < Double(Int.max) ? Int(count) : 6
+        }
+        |> distinctUntilChanged
+        return combineLatest(self.serverState, VisualGramLocalAppearance.shared.changes, limit)
         |> deliverOn(rendering)
-        |> mapToSignal { state, _ -> Signal<ProfileGiftsContext.State, NoError> in
+        |> mapToSignal { state, _, pinLimit -> Signal<ProfileGiftsContext.State, NoError> in
+            _ = self.visualGramPinLimit.swap(pinLimit)
             let appearance = VisualGramLocalAppearance.shared.appearance(accountId: self.visualGramAccount.peerId, targetPeerId: self.peerId)
             guard appearance.enabled else {
                 return .single(state)
@@ -136,7 +147,7 @@ def apply(root, project):
                 }
             }
             return peers |> deliverOn(rendering) |> map { senders in
-                return VisualGramLocalAppearance.shared.profileState(state, accountId: self.visualGramAccount.peerId, peerId: self.peerId, collectionId: self.collectionId, senders: senders)
+                return VisualGramLocalAppearance.shared.profileState(state, accountId: self.visualGramAccount.peerId, peerId: self.peerId, collectionId: self.collectionId, senders: senders, pinLimit: pinLimit)
             }
         }
         |> deliverOnMainQueue
@@ -219,6 +230,10 @@ private func visualGramGiftHasPremium(context: AccountContext) -> Bool {
             }
 ''')
 
+    history_entry = root / "submodules/TelegramUI/Components/Chat/ChatHistoryEntry/Sources/ChatHistoryEntry.swift"
+    # Sorting and the subsequent incremental list merge must use identical ordering.
+    replace(history_entry, '            return lhsIndex < rhsIndex\n',
+            '            return visualGramChatPrecedes(lhsIndex, rhsIndex)\n')
     history = root / "submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift"
     replace(history, '    if isMusicPlaylist && entries.count == 1 {\n', '''    if subject == nil, case let .peer(peerId) = location, let chatPeer, chatPeer.id == peerId {
         let ownId = context.account.peerId
@@ -357,6 +372,20 @@ private func visualGramGiftHasPremium(context: AccountContext) -> Bool {
     apply_december(root)
     from apply_native_performance import apply_performance
     apply_performance(root)
+    from apply_native_premium_local import apply_premium_local
+    apply_premium_local(root, project)
+    from apply_native_profile_premium import apply_profile_premium
+    apply_profile_premium(root, project)
+    from apply_native_premium_editors import apply_premium_editors
+    apply_premium_editors(root, project)
+    from apply_native_premium_emoji import apply_premium_emoji
+    apply_premium_emoji(root, project)
+    from apply_native_premium_todos import apply_premium_todos
+    apply_premium_todos(root, project)
+    from apply_native_premium_chat import apply_premium_chat
+    apply_premium_chat(root, project)
+    from apply_native_rating import apply_rating
+    apply_rating(root, project)
 
 
 if __name__ == "__main__":

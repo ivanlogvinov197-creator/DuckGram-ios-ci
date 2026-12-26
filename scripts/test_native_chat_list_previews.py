@@ -39,6 +39,8 @@ def unread_guard_test(root):
 
 
 def fixture(root):
+    chat = (root / "submodules/TelegramCore/Sources/VisualGramChatGifts.swift").read_text(encoding="utf-8")
+    order = chat[chat.index("public func visualGramChatPrecedes("):chat.index("public func visualGramChatPreviewPeerIds(")]
     entries = (root / "submodules/ChatListUI/Sources/Node/ChatListNodeEntries.swift").read_text(encoding="utf-8")
     start = entries.index("public struct VisualGramChatListPreview {")
     preview = entries[start:entries.index("\npublic func chatListNodeEntriesForView(", start)]
@@ -50,7 +52,11 @@ public struct EnginePeerReadCounters { public var count: Int }
 public struct EngineMessage {
     public struct Index: Comparable {
         public let timestamp: Int
-        public static func <(lhs: Self, rhs: Self) -> Bool { lhs.timestamp < rhs.timestamp }
+        public struct Id: Equatable { let namespace: Int32 }
+        public var id = Id(namespace: 0)
+        public static func <(lhs: Self, rhs: Self) -> Bool {
+            (lhs.timestamp, lhs.id.namespace) < (rhs.timestamp, rhs.id.namespace)
+        }
     }
     public let index: Index
 }
@@ -85,7 +91,7 @@ struct ChatListNodeState {
     var pendingRemovalItemIds: Set<ItemId> = []
     var pendingClearHistoryPeerIds: Set<ItemId> = []
 }
-''' + preview + '''
+''' + order + preview + '''
 func selected(_ view: EngineChatList, _ previews: [Int: VisualGramChatListPreview], state: ChatListNodeState = .init()) -> [VisualGramChatListPreview] {
     let includeLocalOnlyChats = true
     let localPreviews = previews
@@ -93,7 +99,7 @@ func selected(_ view: EngineChatList, _ previews: [Int: VisualGramChatListPrevie
     return visibleLocalOnlyChats
 }
 func preview(_ id: Int, local: Int, server: Int? = nil, pin: UInt16? = nil, archived: Bool = false) -> VisualGramChatListPreview {
-    return .init(peer: .init(id: id), message: .init(index: .init(timestamp: local)),
+    return .init(peer: .init(id: id), message: .init(index: .init(timestamp: local, id: .init(namespace: Int32.max - 42))),
                  serverIndex: server.map { .chatList(.init(pinningIndex: pin, messageIndex: .init(timestamp: $0))) },
                  group: archived ? .archive : .root, readState: .init(count: 4), isMuted: true, presence: nil)
 }
@@ -101,6 +107,7 @@ func item(_ id: Int, _ date: Int) -> EngineChatList.Item {
     return .init(renderedPeer: .init(peerId: id), index: .chatList(.init(pinningIndex: nil, messageIndex: .init(timestamp: date))))
 }
 let top = EngineChatList(items: [item(50, 500), item(51, 1000)], hasEarlier: true, hasLater: false)
+assert(selected(top, [9: preview(9, local: 1500, server: 1500)]).isEmpty, "gift must not supersede a same-second reply")
 let remote = preview(1, local: 1500, server: 10)
 let rows = selected(top, [1: remote, 2: preview(2, local: 100, server: 200),
     3: preview(3, local: 1600, server: 10, archived: true), 50: preview(50, local: 1600, server: 500),
