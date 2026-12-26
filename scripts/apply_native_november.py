@@ -41,7 +41,7 @@ def apply_november(root, project):
     change('    public func craft(references: [StarGiftReference]) -> Signal<ProfileGiftsContext.State.StarGift, CraftStarGiftError> {\n', '''    public func craft(references: [StarGiftReference], visualGramAttributePermilles: [[Int32]]? = nil) -> Signal<ProfileGiftsContext.State.StarGift, CraftStarGiftError> {
         if self.visualGramLocal || references.contains(where: { VisualGramLocalAppearance.isLocalReference($0) }) {
             guard self.visualGramLocal, references.allSatisfy({ VisualGramLocalAppearance.isLocalReference($0) }), let probabilities = visualGramAttributePermilles else { return .fail(.unavailable) }
-            return _internal_getStarGiftUpgradeAttributes(account: self.visualGramAccount, giftId: self.giftId)
+            return duckGramUpgradeAttributes(account: self.visualGramAccount, giftId: self.giftId, forCrafting: true)
             |> take(1) |> castError(CraftStarGiftError.self)
             |> mapToSignal { attributes in
                 guard let attributes else { return .fail(.unavailable) }
@@ -60,9 +60,9 @@ def apply_november(root, project):
         })
         if visualGramLocal {
             var requestedConfiguredFamily = false
-            for local in VisualGramLocalAppearance.shared.appearance(accountId: account.peerId).gifts where local.direction == .received && local.isHistoryOnly != true && local.isCrafted != true && local.craftChance == nil && !local.isBurnedCollectible {
+            for local in VisualGramLocalAppearance.shared.appearance(accountId: account.peerId).gifts where local.direction == .received && local.isHistoryOnly != true && local.isCrafted != true && (local.craftChance ?? 0) == 0 && !local.isBurnedCollectible {
                 guard case let .unique(gift) = local.gift, gift.giftId == giftId else { continue }
-                if gift.id < 0, gift.slug.hasPrefix("custom-") {
+                if gift.id < 0, gift.slug.hasPrefix("custom-") || gift.slug.hasPrefix("DuckGramGift-") {
                     guard !requestedConfiguredFamily else { continue }
                     requestedConfiguredFamily = true
                     self.visualGramMetadata.add((visualGramGiftCollectionSample(account: account, giftId: giftId, forCrafting: true) |> deliverOnMainQueue).start(next: { sample in
@@ -81,6 +81,10 @@ def apply_november(root, project):
     craft = ui / 'Gifts/GiftCraftScreen/Sources/GiftCraftScreen.swift'
     replace(craft, 'let craftContext = CraftGiftsContext(account: context.account, giftId: gift.giftId)', 'let local = VisualGramLocalAppearance.shared.localCraftReference(accountId: context.account.peerId, gift: gift) != nil\n        let craftContext = CraftGiftsContext(account: context.account, giftId: gift.giftId, visualGramLocal: local)')
     replace(craft, 'craftContext.craft(references: references)', 'craftContext.craft(references: references, visualGramAttributePermilles: GiftCraftConfiguration.with(appConfiguration: component.context.currentAppConfiguration.with { $0 }).craftAttributePermilles)')
+    replace(craft, '            let _ = (component.context.engine.payments.getStarGiftUpgradeAttributes(giftId: component.gift.giftId)', '''            let variants = component.craftContext.visualGramLocal
+                ? duckGramUpgradeAttributes(account: component.context.account, giftId: component.gift.giftId, forCrafting: true)
+                : component.context.engine.payments.getStarGiftUpgradeAttributes(giftId: component.gift.giftId)
+            let _ = (variants''')
     # Native market callbacks identify a just-bought asset by slug. A local
     # purchase must retain the saved instance's message reference instead, or
     # the local-only craft boundary rejects it as a server-owned input.

@@ -32,6 +32,20 @@ let first = VisualGramGift(gift: .unique(nft(1)), counterpartyId: 20, date: 50, 
 let second = VisualGramGift(gift: .unique(nft(2)), counterpartyId: 20, date: 50, text: "old")
 let refs = [first.reference(accountId: a), second.reference(accountId: a)]
 let attributes: [StarGift.UniqueGift.Attribute] = [.model("Craft", 99, 1, true), .pattern(2), .backdrop(3)]
+do {
+    let old: [StarGift.UniqueGift.Attribute] = [.model(1), .pattern(2), .backdrop(3)]
+    let fresh = old + [attributes[0]]
+    assert(DuckGramGiftCatalog.select(nil, old, forCrafting: true) == nil)
+    assert(DuckGramGiftCatalog.select(old, fresh, forCrafting: true) == fresh)
+    assert(DuckGramGiftCatalog.select(fresh, nil, forCrafting: true) == fresh)
+    assert(DuckGramGiftCatalog.select(fresh, [attributes[0]], forCrafting: true) == fresh)
+    assert(DuckGramGiftCatalog.select(nil, attributes, forCrafting: false) == nil)
+    assert(DuckGramGiftCatalog.select(nil, old, forCrafting: false) == old)
+    assert(DuckGramGiftCatalog.needsRefresh(account: 10, now: 100))
+    assert(!DuckGramGiftCatalog.needsRefresh(account: 10, now: 159))
+    assert(DuckGramGiftCatalog.needsRefresh(account: 20, now: 159))
+    assert(DuckGramGiftCatalog.needsRefresh(account: 10, now: 160))
+}
 let probabilities: [[Int32]] = [[90], [80, 200], [70, 190, 460], [60, 180, 450, 1000]]
 let demoAddress = "EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c"
 assert(VisualGramGift.validTonOwnerAddress(demoAddress))
@@ -170,6 +184,17 @@ assert(clones.localCraftReference(accountId: b, gift: nft(77)) == otherClone.ref
 clones.values["10"]?.gifts[0].isHistoryOnly = true
 assert(clones.localCraftReference(accountId: a, gift: nft(77)) == nil, "craft fell back to another profile's duplicate")
 let masks = VisualGramLocalAppearance()
+do {
+    let late = VisualGramLocalAppearance()
+    let disabled = VisualGramGift(gift: .unique(nft(-35, chance: 0, custom: true)), counterpartyId: nil, date: 1, text: "kept")
+    late.values["10"] = .init(enabled: true, gifts: [disabled])
+    late.updateConfiguredCraftFamily(accountId: a, template: nft(1, chance: 0))
+    assert(late.craftableLocalGifts(accountId: a, giftId: 42, now: 5).isEmpty)
+    late.updateConfiguredCraftFamily(accountId: a, template: nft(1, chance: 450))
+    let items = late.craftableLocalGifts(accountId: a, giftId: 42, now: 5)
+    assert(items.count == 1 && items[0].craftChance == 450 && items[0].text == "kept")
+    assert(items[0].reference(accountId: a) == disabled.reference(accountId: a))
+}
 let manual = VisualGramGift(gift: .unique(nft(-34, chance: nil, custom: true)), counterpartyId: nil, date: 1, text: "")
 let anotherFamily = VisualGramGift(gift: .unique(nft(-56, chance: nil, type: 123, custom: true)), counterpartyId: nil, date: 1, text: "")
 masks.values["10"] = .init(enabled: true, gifts: [manual, anotherFamily, first])
@@ -265,6 +290,20 @@ assert(marketCraft.appearance(accountId: a).gifts.filter { $0.isCrafted == true 
 let upgradedCollection = nft(704, chance: 220)
 let regular = StarGift.Gift(id: 42, title: "Cake", availability: .init(total: 1000), releasedBy: nil)
 let preview = StarGiftUpgradePreview(attributes: [.model(1), .pattern(2), .backdrop(3)])
+do {
+    let noListing = VisualGramLocalAppearance.makeUpgradedGift(regular, preview: preview, ownerId: a)!
+    assert(noListing.slug.hasPrefix("DuckGramGift-") && noListing.craftChancePermille == nil)
+    let local = VisualGramGift(gift: .unique(noListing), counterpartyId: nil, date: 100, text: "no listing")
+    let late = VisualGramLocalAppearance()
+    late.values["10"] = .init(enabled: true, gifts: [local])
+    late.updateConfiguredCraftFamily(accountId: a, template: upgradedCollection)
+    let unlocked = late.craftableLocalGifts(accountId: a, giftId: 42, now: 1000)
+    assert(unlocked.count == 1 && unlocked[0].identifier == local.identifier)
+    assert(unlocked[0].craftChance == 220 && unlocked[0].text == "no listing")
+    if case let .unique(current) = unlocked[0].gift {
+        assert(current.slug == noListing.slug && current.attributes == noListing.attributes && current.number == noListing.number)
+    } else { assertionFailure("upgraded gift replaced") }
+}
 let upgraded = VisualGramLocalAppearance.makeUpgradedGift(regular, preview: preview, ownerId: a, template: upgradedCollection)!
 assert(upgraded.slug == upgradedCollection.slug && upgraded.number == upgradedCollection.number && upgraded.craftChancePermille == 220)
 assert(!upgraded.slug.contains("-0000-"))

@@ -178,26 +178,35 @@ def apply_duckgram(root):
     core = sub / 'TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift'
     replace(core, 'public func visualGramGiftCollectionSample(account: Account, giftId: Int64)', 'public func visualGramGiftCollectionSample(account: Account, giftId: Int64, forCrafting: Bool = false)')
     replace(core, 'let catalog = ResaleGiftsContext(account: account, giftId: giftId, forCrafting: false)', 'let catalog = ResaleGiftsContext(account: account, giftId: giftId, forCrafting: forCrafting)')
-    replace(core, '''            return _internal_getUniqueStarGift(account: account, slug: candidate.slug)
-            |> map { Optional($0) } |> `catch` { _ in .single(nil) }''', '''            if forCrafting, (candidate.craftChancePermille ?? 0) > 0 { return .single(candidate) }
-            return _internal_getUniqueStarGift(account: account, slug: candidate.slug)
-            |> map { Optional($0) } |> `catch` { _ in .single(nil) }''')
+    replace(core, '            guard let candidate = candidates.randomElement() else { return .single(nil) }', '''            if forCrafting {
+                for sample in candidates {
+                    if let chance = sample.craftChancePermille, chance > 0, chance <= 1000 {
+                        return .single(sample)
+                    }
+                }
+            }
+            guard let candidate = candidates.randomElement() else { return .single(nil) }''')
     with core.open('a', encoding='utf-8') as output:
         output.write('''
-public func duckGramUpgradeAttributes(account: Account, giftId: Int64) -> Signal<[StarGift.UniqueGift.Attribute]?, NoError> {
+public func duckGramRefreshGiftCatalog(account: Account) {
+    guard DuckGramGiftCatalog.needsRefresh(account: account.peerId.toInt64(), now: ProcessInfo.processInfo.systemUptime) else { return }
+    // A full read also covers changes to eligibility on existing gift IDs.
+    // Telegram's own refresh transaction preserves the last catalogue on error.
+    let _ = (synchronizeStarGiftsOnce(postbox: account.postbox, network: account.network, accountPeerId: account.peerId, sendsHash: false)
+    |> timeout(12.0, queue: .mainQueue(), alternate: .complete())).startStandalone()
+}
+
+public func duckGramUpgradeAttributes(account: Account, giftId: Int64, forCrafting: Bool? = nil) -> Signal<[StarGift.UniqueGift.Attribute]?, NoError> {
     return _internal_getStarGiftUpgradeAttributes(account: account, giftId: giftId, refreshTimeout: 12.0)
     |> reduceLeft(value: Optional<[StarGift.UniqueGift.Attribute]>.none, f: { previous, current in
-        guard let current, current.contains(where: { $0.attributeType == .model }),
-              current.contains(where: { $0.attributeType == .backdrop }),
-              current.contains(where: { $0.attributeType == .pattern }) else { return previous }
-        return current
+        return DuckGramGiftCatalog.select(previous, current, forCrafting: forCrafting)
     })
 }
 
 public func duckGramUpgradePreview(account: Account, giftId: Int64) -> Signal<StarGiftUpgradePreview?, NoError> {
     return combineLatest(_internal_starGiftUpgradePreview(account: account, giftId: giftId)
         |> timeout(12.0, queue: .mainQueue(), alternate: .single(nil)),
-        duckGramUpgradeAttributes(account: account, giftId: giftId))
+        duckGramUpgradeAttributes(account: account, giftId: giftId, forCrafting: false))
     |> map { preview, attributes in
         guard let attributes else { return preview }
         return preview?.withAttributes(attributes) ?? StarGiftUpgradePreview(attributes: attributes, prices: [], nextPrices: [])
@@ -230,7 +239,7 @@ public func duckGramConfiguredGiftMetadata(account: Account, gift: StarGift.Uniq
                 default: return false
                 }
             }
-            return StarGift.UniqueGift(id: gift.id, giftId: gift.giftId, title: gift.title, number: gift.number, slug: gift.slug, owner: gift.owner, attributes: gift.attributes, availability: publicGift.availability, giftAddress: nil, resellAmounts: gift.resellAmounts, resellForTonOnly: gift.resellForTonOnly, releasedBy: gift.releasedBy, valueAmount: exactComposition ? publicGift.valueAmount : nil, valueCurrency: exactComposition ? publicGift.valueCurrency : nil, valueUsdAmount: exactComposition ? publicGift.valueUsdAmount : nil, flags: gift.flags, themePeerId: gift.themePeerId, peerColor: gift.peerColor, hostPeerId: gift.hostPeerId, minOfferStars: gift.minOfferStars, craftChancePermille: gift.craftChancePermille ?? chance)
+            return StarGift.UniqueGift(id: gift.id, giftId: gift.giftId, title: gift.title, number: gift.number, slug: gift.slug, owner: gift.owner, attributes: gift.attributes, availability: publicGift.availability, giftAddress: nil, resellAmounts: gift.resellAmounts, resellForTonOnly: gift.resellForTonOnly, releasedBy: gift.releasedBy, valueAmount: exactComposition ? publicGift.valueAmount : nil, valueCurrency: exactComposition ? publicGift.valueCurrency : nil, valueUsdAmount: exactComposition ? publicGift.valueUsdAmount : nil, flags: gift.flags, themePeerId: gift.themePeerId, peerColor: gift.peerColor, hostPeerId: gift.hostPeerId, minOfferStars: gift.minOfferStars, craftChancePermille: chance ?? gift.craftChancePermille)
         }
     }
     |> timeout(10.0, queue: .mainQueue(), alternate: .single(nil))
@@ -238,19 +247,19 @@ public func duckGramConfiguredGiftMetadata(account: Account, gift: StarGift.Uniq
 
 public func duckGramCraftMetadata(account: Account, gift: StarGift.UniqueGift) -> Signal<StarGift.UniqueGift?, NoError> {
     let fallback = visualGramGiftCollectionSample(account: account, giftId: gift.giftId, forCrafting: true)
-    if gift.id < 0 && gift.slug.hasPrefix("custom-") {
+    if gift.id < 0 && (gift.slug.hasPrefix("custom-") || gift.slug.hasPrefix("DuckGramGift-")) {
         return duckGramConfiguredGiftMetadata(account: account, gift: gift)
         |> mapToSignal { exact -> Signal<StarGift.UniqueGift?, NoError> in
             if let exact, (exact.craftChancePermille ?? 0) > 0 { return .single(exact) }
             return fallback
         }
     }
-    if gift.id < 0 && (gift.slug.hasPrefix("DuckGramGift-") || gift.slug.hasPrefix("Gift-")) { return fallback }
+    if gift.id < 0 && gift.slug.hasPrefix("Gift-") { return fallback }
     return _internal_getUniqueStarGift(account: account, slug: gift.slug)
     |> map { Optional($0) }
     |> `catch` { _ in .single(nil) }
     |> mapToSignal { exact in
-        if let exact, exact.craftChancePermille != nil || exact.flags.contains(.isBurned) { return .single(exact) }
+        if let exact, (exact.craftChancePermille ?? 0) > 0 || exact.flags.contains(.isBurned) { return .single(exact) }
         return fallback
     }
 }
@@ -293,7 +302,7 @@ public func duckGramCraftMetadata(account: Account, gift: StarGift.UniqueGift) -
                     self.visualGramMetadata.set((visualGramGiftCollectionSample(account: context.account, giftId: gift.id) |> deliverOnMainQueue).start(next: { [weak self] template in
                         self?.visualGramUpgradeTemplate = template
                     }))
-                case let .unique(gift) where local.isCrafted != true && local.craftChance == nil && !local.isBurnedCollectible:
+                case let .unique(gift) where local.isCrafted != true && (local.craftChance ?? 0) == 0 && !local.isBurnedCollectible:
                     self.visualGramMetadata.set((duckGramCraftMetadata(account: context.account, gift: gift) |> deliverOnMainQueue).start(next: { [weak self] fresh in
                         guard let self, let fresh else { return }
                         VisualGramLocalAppearance.shared.updateLocalCraftMetadata(accountId: id.peerId, reference: reference, gift: fresh, collectionFallback: fresh.slug != gift.slug)

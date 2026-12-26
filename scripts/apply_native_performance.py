@@ -99,8 +99,24 @@ def apply_performance(root):
 
     view = ui / "Gifts/GiftViewScreen/Sources/GiftViewScreen.swift"
     replace(view, """                case let .generic(gift):
-                    self.visualGramMetadata.set((visualGramGiftCollectionSample""", """                case let .generic(gift) where gift.upgradeStars != nil:
+                    self.visualGramMetadata.set((visualGramGiftCollectionSample""", """                case let .generic(gift):
+                    duckGramRefreshGiftCatalog(account: context.account)
+                    guard gift.upgradeStars != nil else { break }
                     self.visualGramMetadata.set((visualGramGiftCollectionSample""")
+    replace(view, '                        strongSelf.starGiftsMap = starGiftsMap', '''                        if strongSelf.isVisualGramGift, strongSelf.visualGramCanManage,
+                           case let .generic(stored) = strongSelf.subject.arguments?.gift,
+                           stored.upgradeStars == nil, strongSelf.starGiftsMap[stored.id]?.upgradeStars == nil,
+                           starGiftsMap[stored.id]?.upgradeStars != nil {
+                            strongSelf.visualGramMetadata.set((visualGramGiftCollectionSample(account: context.account, giftId: stored.id)
+                            |> deliverOnMainQueue).start(next: { [weak self] sample in
+                                self?.visualGramUpgradeTemplate = sample
+                            }))
+                        }
+                        strongSelf.starGiftsMap = starGiftsMap''')
+    replace(view, '            self.giftVariantsDisposable.set((self.context.engine.payments.getStarGiftUpgradeAttributes(giftId: gift.giftId)', '''            let variants = self.isVisualGramGift
+                ? duckGramUpgradeAttributes(account: self.context.account, giftId: gift.giftId)
+                : self.context.engine.payments.getStarGiftUpgradeAttributes(giftId: gift.giftId)
+            self.giftVariantsDisposable.set((variants''')
     replace(view, """duckGramCraftMetadata(account: context.account, gift: gift) |> deliverOnMainQueue).start(next: { [weak self] fresh in
                         guard let self, let fresh else { return }
                         VisualGramLocalAppearance.shared.updateLocalCraftMetadata(accountId: id.peerId, reference: reference, gift: fresh, collectionFallback: fresh.slug != gift.slug)

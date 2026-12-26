@@ -1,5 +1,40 @@
 import Foundation
 
+// The stock signal emits the disk cache before the network response. Resolve
+// once at completion so an old entry can't cancel discovery of new models.
+enum DuckGramGiftCatalog {
+    typealias Attribute = StarGift.UniqueGift.Attribute
+
+    static func select(_ previous: [Attribute]?, _ current: [Attribute]?, forCrafting: Bool?) -> [Attribute]? {
+        guard let current else { return previous }
+        var model = false
+        var pattern = false
+        var backdrop = false
+        for attribute in current {
+            switch attribute {
+            case let .model(_, _, _, crafted):
+                if forCrafting == nil || forCrafting == crafted { model = true }
+            case .pattern: pattern = true
+            case .backdrop: backdrop = true
+            default: break
+            }
+            if model && pattern && backdrop { return current }
+        }
+        return previous
+    }
+
+    private static let lock = NSLock()
+    private static var lastRefresh: [Int64: TimeInterval] = [:]
+
+    static func needsRefresh(account: Int64, now: TimeInterval) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if let previous = lastRefresh[account], now >= previous, now - previous < 60 { return false }
+        lastRefresh[account] = now
+        return true
+    }
+}
+
 public enum VisualGramCraftResult { case success(VisualGramGift), failure(CraftStarGiftError) }
 
 public extension VisualGramLocalAppearance {
@@ -19,8 +54,9 @@ public extension VisualGramLocalAppearance {
             for index in value.gifts.indices {
                 let local = value.gifts[index]
                 guard local.direction == .received, local.isHistoryOnly != true, local.isCrafted != true,
-                      case let .unique(existing) = local.gift, existing.id < 0, existing.slug.hasPrefix("custom-"),
-                      existing.giftId == gift.giftId, existing.craftChancePermille == nil, !existing.flags.contains(.isBurned) else { continue }
+                      case let .unique(existing) = local.gift, existing.id < 0,
+                      existing.slug.hasPrefix("custom-") || existing.slug.hasPrefix("DuckGramGift-"),
+                      existing.giftId == gift.giftId, (existing.craftChancePermille ?? 0) == 0, !existing.flags.contains(.isBurned) else { continue }
                 value.gifts[index].gift = Self.withCraftChance(existing, template: gift)
             }
         }
@@ -57,7 +93,7 @@ public extension VisualGramLocalAppearance {
                       existing.giftId == gift.giftId, !existing.flags.contains(.isBurned), !gift.flags.contains(.isBurned) else { continue }
                 let isLegacy = existing.id < 0 && existing.slug.hasPrefix("Gift-") && UUID(uuidString: String(existing.slug.dropFirst(5))) != nil
                 if collectionFallback && !isLegacy {
-                    guard existing.craftChancePermille == nil, (1...1000).contains(gift.craftChancePermille ?? 0) else { continue }
+                    guard (existing.craftChancePermille ?? 0) == 0, (1...1000).contains(gift.craftChancePermille ?? 0) else { continue }
                     value.gifts[index].gift = Self.withCraftChance(existing, template: gift)
                     continue
                 }
