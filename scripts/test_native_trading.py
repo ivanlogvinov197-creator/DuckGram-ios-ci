@@ -22,7 +22,8 @@ def source():
     premium_model = appearance[appearance.index('public struct VisualGramPremiumGift:'):appearance.index('public struct VisualGramAppearance:')]
     imported = (root / 'native/VisualGramCollectionImport.swift').read_text(encoding='utf-8')
     item = 'public enum VisualGramCollectionImport {\n' + imported[imported.index("    public struct Item {"):imported.index("    public static func username(")] + '}\n'
-    stubs = STUBS.replace("case message(messageId: EngineMessage.Id) }", "case message(messageId: EngineMessage.Id), peer(peerId: EnginePeer.Id, id: Int64), slug(String) }")
+    # macOS needs CoreGraphics for the popover's CGRect initializers and .zero.
+    stubs = "import CoreGraphics\n" + STUBS.replace("case message(messageId: EngineMessage.Id) }", "case message(messageId: EngineMessage.Id), peer(peerId: EnginePeer.Id, id: Int64), slug(String) }")
     return stubs + item + model + premium_model + STORE + reordering + reference + imports + upgraded + removals + visibility + '}\n' + trading + CHECKS + PURCHASE_CHECKS + REMOVAL_CHECKS + SELLER_CHECKS + PREMIUM_CHECKS + ONCHAIN_CHECKS + PIN_CHECKS + LINK_CHECKS + browser_checks(root)
 
 
