@@ -214,7 +214,18 @@ ack(7,"🦆")
 precondition(sync.records.count == 1)
 typealias Item = VisualGramEmojiRecord.Item
 for invalid in [Item(offset:Int.max,length:2,fileId:11),Item(offset:1,length:1,fileId:11),Item(offset:0,length:1,fileId:11),Item(offset:2,length:1,fileId:11)] {
-    precondition(!VisualGramEmojiRecord.valid([invalid], in:"🦆A"))
+    precondition(!VisualGramEmojiRecord.valid([invalid], in:"🦆A"), "Accepted invalid UTF16 offset \(invalid.offset), length \(invalid.length)")
+}
+for emoji in ["🦆", "👩‍💻", "🇺🇦", "1️⃣", "👍🏽", "❤️"] {
+    let length = emoji.utf16.count
+    let full = Item(offset:1,length:length,fileId:11)
+    let sample = "a" + emoji + "🦆"
+    precondition(VisualGramEmojiRecord.valid([full,Item(offset:1+length,length:2,fileId:12)],in:sample))
+    precondition(!VisualGramEmojiRecord.valid([full,full],in:sample))
+    for n in 1..<length {
+        precondition(!VisualGramEmojiRecord.valid([Item(offset:1,length:n,fileId:11)],in:sample))
+        precondition(!VisualGramEmojiRecord.valid([Item(offset:1+n,length:length-n,fileId:11)],in:sample))
+    }
 }
 print("PASS: native emoji fallback, formatting, quotes, paid/real-Premium isolation, ack, private matching, two message ID spaces, ambiguity, single emoji, UTF16 validation")
 '''

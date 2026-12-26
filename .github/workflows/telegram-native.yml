@@ -105,41 +105,53 @@ jobs:
           xcrun swiftc -frontend -parse telegram-native/submodules/TelegramUI/Components/Gifts/GiftOptionsScreen/Sources/GiftOptionsScreen.swift telegram-native/submodules/TelegramUI/Components/Gifts/GiftSetupScreen/Sources/GiftSetupScreen.swift telegram-native/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftPurchaseAlertController.swift
           xcrun swiftc -frontend -parse telegram-native/submodules/TelegramUI/Components/Gifts/GiftStoreScreen/Sources/GiftStoreScreen.swift telegram-native/submodules/TelegramUI/Components/Gifts/GiftStoreScreen/Sources/BalanceComponent.swift
           xcrun swiftc -frontend -parse telegram-native/submodules/TelegramStringFormatting/Sources/ServiceMessageStrings.swift telegram-native/submodules/TelegramUI/Components/Stars/StarsBalanceOverlayComponent/Sources/StarsBalanceOverlayComponent.swift
-          python3 scripts/test_native_delivery.py
-          python3 scripts/test_native_collection_import.py
-          python3 scripts/test_native_upgrade.py
-          python3 scripts/test_native_trading.py
-          python3 scripts/test_native_purchase_boundary.py telegram-native
-          python3 scripts/test_native_sheet_dismissal.py telegram-native
-          python3 scripts/test_native_privacy_13_5.py telegram-native
-          python3 scripts/test_native_gift_flow.py
-          python3 scripts/test_native_stars_history.py
-          python3 scripts/test_native_paid_stars.py
-          python3 scripts/test_native_premium_local.py
-          python3 scripts/test_native_premium_emoji.py
-          python3 scripts/test_native_premium_todos.py
-          python3 scripts/test_native_profile_premium.py telegram-native
-          python3 scripts/test_native_premium_editors.py telegram-native
-          python3 scripts/test_native_premium_chat.py telegram-native
-          python3 scripts/test_native_profile_v2.py telegram-native
-          python3 scripts/test_native_profile_data.py telegram-native
-          python3 scripts/test_native_rating.py telegram-native
-          python3 scripts/test_native_modern_settings.py telegram-native
-          python3 scripts/test_native_chat_list_previews.py telegram-native
-          python3 scripts/test_native_message_counter_timing.py telegram-native
-          python3 scripts/test_native_november.py
-          python3 scripts/test_native_activation.py
-          python3 scripts/test_native_cloud_sync.py
-          python3 scripts/test_native_onboarding.py telegram-native
-          python3 scripts/test_native_account_sync.py telegram-native
-          python3 scripts/test_native_cloud_identity.py telegram-native
-          python3 scripts/test_native_account_sync_state.py
-          python3 scripts/test_native_market_craft.py telegram-native
-          python3 scripts/test_native_authorization.py telegram-native
-          python3 scripts/test_native_local_accounts.py
-          python3 scripts/test_native_channels.py
-          python3 scripts/test_native_operations.py
-          python3 scripts/validate_patched_swift.py telegram-native
+          # Collect all independent failures on this Mac, then stop before Bazel.
+          failed_checks=()
+          run_check() {
+            if ! "$@"; then
+              failed_checks+=("$2")
+              echo "::error file=$2::Validation failed in $2"
+            fi
+          }
+          run_check python3 scripts/test_native_delivery.py
+          run_check python3 scripts/test_native_collection_import.py
+          run_check python3 scripts/test_native_upgrade.py
+          run_check python3 scripts/test_native_trading.py
+          run_check python3 scripts/test_native_purchase_boundary.py telegram-native
+          run_check python3 scripts/test_native_sheet_dismissal.py telegram-native
+          run_check python3 scripts/test_native_privacy_13_5.py telegram-native
+          run_check python3 scripts/test_native_gift_flow.py
+          run_check python3 scripts/test_native_stars_history.py
+          run_check python3 scripts/test_native_paid_stars.py
+          run_check python3 scripts/test_native_premium_local.py
+          run_check python3 scripts/test_native_premium_emoji.py
+          run_check python3 scripts/test_native_premium_todos.py
+          run_check python3 scripts/test_native_profile_premium.py telegram-native
+          run_check python3 scripts/test_native_premium_editors.py telegram-native
+          run_check python3 scripts/test_native_premium_chat.py telegram-native
+          run_check python3 scripts/test_native_profile_v2.py telegram-native
+          run_check python3 scripts/test_native_profile_data.py telegram-native
+          run_check python3 scripts/test_native_rating.py telegram-native
+          run_check python3 scripts/test_native_modern_settings.py telegram-native
+          run_check python3 scripts/test_native_chat_list_previews.py telegram-native
+          run_check python3 scripts/test_native_message_counter_timing.py telegram-native
+          run_check python3 scripts/test_native_november.py
+          run_check python3 scripts/test_native_activation.py
+          run_check python3 scripts/test_native_cloud_sync.py
+          run_check python3 scripts/test_native_onboarding.py telegram-native
+          run_check python3 scripts/test_native_account_sync.py telegram-native
+          run_check python3 scripts/test_native_cloud_identity.py telegram-native
+          run_check python3 scripts/test_native_account_sync_state.py
+          run_check python3 scripts/test_native_market_craft.py telegram-native
+          run_check python3 scripts/test_native_authorization.py telegram-native
+          run_check python3 scripts/test_native_local_accounts.py
+          run_check python3 scripts/test_native_channels.py
+          run_check python3 scripts/test_native_operations.py
+          run_check python3 scripts/validate_patched_swift.py telegram-native
+          if (( ${#failed_checks[@]} )); then
+            printf 'Failed check: %s\n' "${failed_checks[@]}"
+            exit 1
+          fi
           xcrun swiftc -frontend -parse telegram-native/submodules/TelegramUI/Sources/TelegramRootController.swift telegram-native/submodules/TabBarUI/Sources/TabBarController.swift telegram-native/submodules/Display/Source/ViewController.swift telegram-native/submodules/TelegramCore/Sources/TelegramEngine/Payments/Stars.swift telegram-native/submodules/TelegramUI/Components/Stars/StarsTransactionsScreen/Sources/StarsTransactionsScreen.swift
 
       - name: Analyze full native dependency graph
@@ -243,35 +255,47 @@ jobs:
           xcrun swiftc -frontend -parse telegram-native/submodules/TelegramUI/Components/Gifts/GiftOptionsScreen/Sources/GiftOptionsScreen.swift telegram-native/submodules/TelegramUI/Components/Gifts/GiftSetupScreen/Sources/GiftSetupScreen.swift telegram-native/submodules/TelegramUI/Components/Gifts/GiftViewScreen/Sources/GiftPurchaseAlertController.swift
           xcrun swiftc -frontend -parse telegram-native/submodules/TelegramUI/Components/Gifts/GiftStoreScreen/Sources/GiftStoreScreen.swift telegram-native/submodules/TelegramUI/Components/Gifts/GiftStoreScreen/Sources/BalanceComponent.swift
           xcrun swiftc -frontend -parse telegram-native/submodules/TelegramStringFormatting/Sources/ServiceMessageStrings.swift telegram-native/submodules/TelegramUI/Components/Stars/StarsBalanceOverlayComponent/Sources/StarsBalanceOverlayComponent.swift
-          python3 scripts/test_native_delivery.py
-          python3 scripts/test_native_collection_import.py
-          python3 scripts/test_native_upgrade.py
-          python3 scripts/test_native_trading.py
-          python3 scripts/test_native_purchase_boundary.py telegram-native
-          python3 scripts/test_native_sheet_dismissal.py telegram-native
-          python3 scripts/test_native_privacy_13_5.py telegram-native
-          python3 scripts/test_native_gift_flow.py
-          python3 scripts/test_native_stars_history.py
-          python3 scripts/test_native_paid_stars.py
-          python3 scripts/test_native_profile_v2.py telegram-native
-          python3 scripts/test_native_profile_data.py telegram-native
-          python3 scripts/test_native_rating.py telegram-native
-          python3 scripts/test_native_modern_settings.py telegram-native
-          python3 scripts/test_native_chat_list_previews.py telegram-native
-          python3 scripts/test_native_message_counter_timing.py telegram-native
-          python3 scripts/test_native_november.py
-          python3 scripts/test_native_activation.py
-          python3 scripts/test_native_cloud_sync.py
-          python3 scripts/test_native_onboarding.py telegram-native
-          python3 scripts/test_native_account_sync.py telegram-native
-          python3 scripts/test_native_cloud_identity.py telegram-native
-          python3 scripts/test_native_account_sync_state.py
-          python3 scripts/test_native_market_craft.py telegram-native
-          python3 scripts/test_native_authorization.py telegram-native
-          python3 scripts/test_native_local_accounts.py
-          python3 scripts/test_native_channels.py
-          python3 scripts/test_native_operations.py
-          python3 scripts/validate_patched_swift.py telegram-native
+          # Collect all independent failures on this Mac, then stop before Bazel.
+          failed_checks=()
+          run_check() {
+            if ! "$@"; then
+              failed_checks+=("$2")
+              echo "::error file=$2::Validation failed in $2"
+            fi
+          }
+          run_check python3 scripts/test_native_delivery.py
+          run_check python3 scripts/test_native_collection_import.py
+          run_check python3 scripts/test_native_upgrade.py
+          run_check python3 scripts/test_native_trading.py
+          run_check python3 scripts/test_native_purchase_boundary.py telegram-native
+          run_check python3 scripts/test_native_sheet_dismissal.py telegram-native
+          run_check python3 scripts/test_native_privacy_13_5.py telegram-native
+          run_check python3 scripts/test_native_gift_flow.py
+          run_check python3 scripts/test_native_stars_history.py
+          run_check python3 scripts/test_native_paid_stars.py
+          run_check python3 scripts/test_native_profile_v2.py telegram-native
+          run_check python3 scripts/test_native_profile_data.py telegram-native
+          run_check python3 scripts/test_native_rating.py telegram-native
+          run_check python3 scripts/test_native_modern_settings.py telegram-native
+          run_check python3 scripts/test_native_chat_list_previews.py telegram-native
+          run_check python3 scripts/test_native_message_counter_timing.py telegram-native
+          run_check python3 scripts/test_native_november.py
+          run_check python3 scripts/test_native_activation.py
+          run_check python3 scripts/test_native_cloud_sync.py
+          run_check python3 scripts/test_native_onboarding.py telegram-native
+          run_check python3 scripts/test_native_account_sync.py telegram-native
+          run_check python3 scripts/test_native_cloud_identity.py telegram-native
+          run_check python3 scripts/test_native_account_sync_state.py
+          run_check python3 scripts/test_native_market_craft.py telegram-native
+          run_check python3 scripts/test_native_authorization.py telegram-native
+          run_check python3 scripts/test_native_local_accounts.py
+          run_check python3 scripts/test_native_channels.py
+          run_check python3 scripts/test_native_operations.py
+          run_check python3 scripts/validate_patched_swift.py telegram-native
+          if (( ${#failed_checks[@]} )); then
+            printf 'Failed check: %s\n' "${failed_checks[@]}"
+            exit 1
+          fi
           xcrun swiftc -frontend -parse telegram-native/submodules/TelegramUI/Sources/TelegramRootController.swift telegram-native/submodules/TabBarUI/Sources/TabBarController.swift telegram-native/submodules/Display/Source/ViewController.swift telegram-native/submodules/TelegramCore/Sources/TelegramEngine/Payments/Stars.swift telegram-native/submodules/TelegramUI/Components/Stars/StarsTransactionsScreen/Sources/StarsTransactionsScreen.swift
 
       - name: Analyze full native dependency graph

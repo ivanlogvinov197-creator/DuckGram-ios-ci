@@ -21,15 +21,26 @@ public struct VisualGramEmojiRecord: Codable, Equatable {
 
     static func valid(_ items: [Item], in text: String) -> Bool {
         guard (1...100).contains(items.count), text.utf16.count <= 4096 else { return false }
-        var end = 0
+        // Only accept a complete Character. Foundation may round a UTF-16
+        // range that splits a surrogate pair or a joined emoji on Darwin.
+        var cursor = text.startIndex
+        var offset = 0
         for item in items {
-            guard item.fileId > 0, item.offset >= end, item.offset <= 4096,
-                  (1...64).contains(item.length), item.offset + item.length <= text.utf16.count,
-                  let range = Range(NSRange(location: item.offset, length: item.length), in: text),
-                  text[range].count == 1,
-                  text[range].unicodeScalars.contains(where: { $0.value > 127 && ($0.properties.isEmoji || $0.value == 0x20e3) })
+            guard item.fileId > 0, item.offset >= offset, item.offset <= 4096,
+                  (1...64).contains(item.length) else { return false }
+            while cursor < text.endIndex && offset < item.offset {
+                let next = text.index(after: cursor)
+                offset += text[cursor..<next].utf16.count
+                cursor = next
+            }
+            guard offset == item.offset, cursor < text.endIndex else { return false }
+            let next = text.index(after: cursor)
+            let character = text[cursor..<next]
+            guard character.utf16.count == item.length,
+                  character.unicodeScalars.contains(where: { $0.value > 127 && ($0.properties.isEmoji || $0.value == 0x20e3) })
             else { return false }
-            end = item.offset + item.length
+            cursor = next
+            offset += item.length
         }
         return true
     }
