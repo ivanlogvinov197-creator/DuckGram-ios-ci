@@ -655,9 +655,14 @@ public final class VisualGramLocalAppearance {
             guard self.lock.try() else { return nil }
             defer { self.lock.unlock() }
             guard self.vaultKey != nil else { return false }
-            return self.values[String(owner)]?.cloudGiftOutbox?.contains(where: {
-                $0.identifier == id && $0.counterpartyId == target && $0.direction == .sent
-            }) == true
+            let ownerKey: String = String(owner)
+            guard let outbox: [VisualGramGift] = self.values[ownerKey]?.cloudGiftOutbox else { return false }
+            for gift in outbox {
+                guard gift.direction == .sent else { continue }
+                guard let recipientId = gift.counterpartyId, recipientId == target else { continue }
+                if gift.identifier == id { return true }
+            }
+            return false
         }, sent: { [weak self] account, id in
             guard let localAccount = VisualGramCloudIdentity.localPeerId(accountId: account) else { return }
             self?.updateValues(recordOperations: false) { values in values[String(localAccount)]?.cloudGiftOutbox?.removeAll { $0.identifier == id } }

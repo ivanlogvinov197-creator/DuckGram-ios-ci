@@ -140,6 +140,14 @@ own.cloudGiftOutbox=[outgoing];store.values[String(localA)]=own
 assert(store.giftPending(rawA,rawB,outgoing.identifier) == true)
 assert(store.giftPending(rawB,rawA,outgoing.identifier) == false)
 assert(store.giftPending(rawA,rawA,outgoing.identifier) == false)
+assert(store.giftPending(rawA,rawB,"unrelated") == false)
+var incomingOnly = outgoing
+incomingOnly.direction = .received
+store.values[String(localA)]?.cloudGiftOutbox = [incomingOnly]
+assert(store.giftPending(rawA,rawB,outgoing.identifier) == false)
+store.values[String(localA)]?.cloudGiftOutbox = [incomingOnly, outgoing]
+assert(store.giftPending(rawA,rawB,outgoing.identifier) == true)
+store.values[String(localA)] = own
 store.lock.lock()
 assert(store.giftPending(rawA,rawB,outgoing.identifier) == nil)
 store.lock.unlock()
